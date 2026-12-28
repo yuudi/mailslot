@@ -1,43 +1,52 @@
-# Mailslot — 个人邮件聚合与 MCP 服务
+# Mailslot
 
-```mermaid
-flowchart TD
-    gmail["Gmail"] --> mailslot["Mailslot"]
-    outlook["Outlook"] --> mailslot
+[简体中文](README_zh.md)
 
-    mailslot --> personal["个人邮件"]
-    mailslot --> work["工作邮件"]
+## What Mailslot is
 
-    personal --> agent_1["个人Agent 1"]
-    personal --> agent_2["个人Agent 2"]
-    work --> shared_agent_1["工作Agent"]
+Mailslot is a self-hosted, read-only mail aggregator for personal use. Connect Gmail, Outlook, Microsoft 365, or other IMAP mailboxes in one admin dashboard. AI agents can search mail and retrieve messages and attachments through a shared Model Context Protocol (MCP) endpoint. Role rules determine which mailboxes, messages, and fields each agent can see.
 
-    repository["共享代码仓库"] ----> shared_agent_1
+**Development preview.** Start with a test mailbox. The built-in `Default` role hides all mail until you configure its rules.
+
+## Scope limits
+
+- Use your existing mail client to send, reply to, move, or delete messages. Mailslot reads mail from your existing providers.
+- Each installation has one administrator. Roles control what MCP clients can read.
+- Keep separate backups of your mail. Mailslot syncs mail within the configured scope, and local copies can be removed when messages are deleted upstream or fall outside that scope.
+
+## Docker Compose quick start
+
+For a fresh installation, use Docker with the Compose plugin and `curl`. Download the configuration into a new directory, pull the prebuilt `ghcr.io/yuudi/mailslot:latest` image, and generate a master key.
+
+```sh
+mkdir -p mailslot
+cd mailslot
+umask 077
+curl -fsSL https://raw.githubusercontent.com/yuudi/mailslot/master/compose.yaml -o compose.yaml &&
+  (test -e .env || curl -fsSL https://raw.githubusercontent.com/yuudi/mailslot/master/.env.example -o .env) &&
+  docker compose pull &&
+  docker compose run --rm --no-deps mailslot generate-key
 ```
 
+Paste the generated key into `MASTER_KEY` and set a separate `ADMIN_PASSWORD` in `.env`. Then start the service from the same directory.
 
-面向个人自托管的只读邮件聚合服务。用一个管理后台接入多个邮箱，通过角色和字段规则控制不同 AI Agent 在同一个 MCP 地址能读到的内容。
+```sh
+docker compose up -d
+```
 
-**当前为开发预览版**。请先用测试邮箱验证授权、同步与数据隔离，再考虑接入敏感邮件。内置 Default 角色默认隐藏全部邮件。
+Open <http://localhost:8080> and sign in as `admin`. For remote access, mailbox authorization, and backups, see the [deployment guide](docs/deployment.md).
 
-## 从源码启动
+## Build and run from source
 
-需要 Go 1.26、Node.js 24、npm 和 Make。
+Install Go 1.26 or later, Node.js 24, npm, and Make. Run these commands from the repository root. If you already have a database, keep its existing `MASTER_KEY` and skip key generation.
 
 ```sh
 make build
-cp .env.example .env
-chmod 600 .env
+umask 077
+test -e .env || cp .env.example .env
 ./build/mailslot generate-key
 ```
 
-将输出填入 `.env` 的 `MASTER_KEY`，另外设置独立的 `ADMIN_PASSWORD`。执行 `./build/mailslot`，打开 <http://localhost:8080> 以 `admin` 登录。前端已内嵌，运行时无需 Node.js。默认监听所有网卡，单机使用建议设置 `LISTEN_ADDR=127.0.0.1:8080`。
+Paste the generated key into `MASTER_KEY`, set `ADMIN_PASSWORD`, and set `LISTEN_ADDR=127.0.0.1:8080` in `.env` for local use. Run `./build/mailslot` and sign in as `admin` at <http://localhost:8080>.
 
-在后台添加邮箱，检查同步状态。配置角色并预览邮件的可见字段。将 Streamable HTTP 客户端指向 `http://localhost:8080/mcp`。支持 OAuth 动态注册的客户端可直接发起连接，在浏览器中登录 Mailslot 并选择角色。也可以在「MCP 接入」生成手动令牌，设置请求头 `Authorization: Bearer <token>`。不要将令牌放在 URL 中。远程使用请配置 HTTPS 和 `BASE_URL`。
-
-## 开发和验证
-
-- `make test` 执行前端类型检查与构建、Go 静态检查和竞态测试。
-- `make release` 将 Linux AMD64、ARM64 压缩包和校验和写入 `build/`。
-- 分开开发时在 `server/` 目录准备环境变量并运行 `go run .`，在 `web/` 运行 `npm ci && npm run dev`。Vite 代理到本机 8080 端口。
-- [MCP 接入和示例](docs/mcp.md) · [部署、服务商授权及备份](docs/deployment.md) · [设计与验收计划](docs/plan.md)
+See the [development guide](docs/development.md) for frontend and backend development, tests, and release builds. See the [MCP guide](docs/mcp.md) to connect an agent.

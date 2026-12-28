@@ -1,7 +1,6 @@
 services:
   mailslot:
-    build: .
-    image: mailslot:local
+    image: ${MAILSLOT_IMAGE:-ghcr.io/yuudi/mailslot:latest}
     restart: unless-stopped
     env_file: .env
     environment:

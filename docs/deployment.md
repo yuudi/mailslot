@@ -2,13 +2,21 @@
 
 建议从独立的测试邮箱开始。服务只读访问上游，但本地数据库和缓存可包含完整邮件。请使用单实例和本机磁盘，不要在多个容器中共享同一个 SQLite 数据目录。
 
-## 单文件
+## 使用发行版可执行文件
 
-确认下载文件的 SHA256 与可信来源一致。解压对应架构的压缩包后，以专用非特权用户进入解压目录执行以下命令。
+下载对应 Linux 架构的压缩包和同一版本的 `SHA256SUMS`，放在同一个目录。以下以 AMD64 为例。ARM64 用户将命令中的 `amd64` 换成 `arm64`。[GitHub Releases](https://github.com/yuudi/mailslot/releases)
+
+```sh
+awk '$2 == "mailslot-linux-amd64.tar.gz"' SHA256SUMS | sha256sum --check &&
+  tar -xzf mailslot-linux-amd64.tar.gz &&
+  cd mailslot-linux-amd64
+```
+
+以专用非特权用户进入解压目录，准备配置文件。已有数据库时沿用原来的 `MASTER_KEY`，跳过密钥生成。
 
 ```sh
 umask 077
-cp .env.example .env
+test -e .env || cp .env.example .env
 ./mailslot generate-key
 ```
 
@@ -23,16 +31,16 @@ cp .env.example .env
 | DATA_DIR | 默认当前目录下的 data，现有数据目录及其 tmp、attachments 子目录需设为 0700 |
 | LOG_LEVEL | debug、info、warn、error，默认 info |
 
-执行 `./mailslot` 并访问 `/healthz`。在根路径登录，默认英文，可切换简体中文。服务启动前会检查密钥，已有数据库与密钥不匹配时会退出。正式托管时设置固定工作目录，保留系统 CA 证书，交给服务管理器收集 stdout 的 JSON 日志并轮转。
+执行 `./mailslot`，打开 <http://localhost:8080>，使用 `admin` 登录。可访问 `/healthz` 检查服务状态。默认界面语言为英文，可切换简体中文。服务启动前会检查密钥，已有数据库与密钥不匹配时会退出。正式托管时设置固定工作目录，保留系统 CA 证书，交给服务管理器收集 stdout 的 JSON 日志并轮转。
 
 ## Docker Compose
 
-在源码根目录执行以下命令，构建过程需要网络。镜像内使用 UID 65532 和命名卷，Compose 将 8080 端口绑定到宿主机回环地址。
+在仓库根目录执行以下命令，拉取预构建镜像 `ghcr.io/yuudi/mailslot:latest`。已有数据库时沿用原来的 `MASTER_KEY`，跳过密钥生成。镜像内使用 UID 65532 和命名卷，Compose 将 8080 端口绑定到宿主机回环地址。
 
 ```sh
 umask 077
-cp .env.example .env
-docker compose build
+test -e .env || cp .env.example .env
+docker compose pull
 docker compose run --rm --no-deps mailslot generate-key
 ```
 
@@ -42,13 +50,14 @@ docker compose run --rm --no-deps mailslot generate-key
 docker buildx build --platform linux/amd64,linux/arm64 --output type=oci,dest=mailslot.oci .
 ```
 
-若使用预制镜像归档，选择与宿主机匹配的架构，先核对 SHA256，再导入镜像。以下以 AMD64 为例。导入后用 `--no-build` 启动 Compose。
+若使用预制镜像归档，选择与宿主机匹配的架构，先核对 SHA256，再导入镜像。以下以 AMD64 为例。通过 `MAILSLOT_IMAGE` 指定导入的镜像。
 
 ```sh
 docker load -i mailslot-image-linux-amd64.tar.gz
-docker tag mailslot:linux-amd64 mailslot:local
-docker compose up -d --no-build
+export MAILSLOT_IMAGE=mailslot:linux-amd64
 ```
+
+按上文准备 `.env`，跳过 `docker compose pull`。使用导入的镜像生成首次安装所需的密钥，填好 `MASTER_KEY` 和 `ADMIN_PASSWORD` 后，执行 `docker compose up -d --pull never`。
 
 ## 网络边界
 
