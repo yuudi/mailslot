@@ -400,8 +400,8 @@
         <label class="inline">
           <input type="checkbox" bind:checked={resetOverrides} />
           {t(
-            "Remove this mailbox’s independent rules for all roles and inherit their global rules.",
-            "清除此邮箱在全部角色中的独立规则，改用各角色的全局规则。",
+            "Remove this mailbox’s independent rules for all roles and inherit their global rules. This may expand existing MCP OAuth access.",
+            "清除此邮箱在全部角色中的独立规则，改用各角色的全局规则。这可能扩大现有 MCP OAuth 授权的访问范围。",
           )}
         </label>
       {:else}

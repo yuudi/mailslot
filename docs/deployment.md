@@ -63,6 +63,13 @@ location = /mcp {
     proxy_read_timeout 300s;
     proxy_pass http://127.0.0.1:8080;
 }
+# 使用 MCP OAuth 时放行发现、注册、授权和令牌端点
+location ~ ^/\.well-known/(oauth-protected-resource(/mcp)?|oauth-authorization-server)$ {
+    proxy_pass http://127.0.0.1:8080;
+}
+location ~ ^/oauth/(register|authorize|token|revoke)$ {
+    proxy_pass http://127.0.0.1:8080;
+}
 location ~ ^/oauth/(google|microsoft)$ {
     proxy_pass http://127.0.0.1:8080;
 }
@@ -73,6 +80,8 @@ location / {
     proxy_pass http://127.0.0.1:8080;
 }
 ```
+
+启用 MCP OAuth 时，`BASE_URL` 必须是客户端实际使用的 HTTPS 源地址。本地开发也可使用 `http://localhost:8080` 或回环 IP。元数据与令牌的资源绑定都以此为准。管理员批准请求时，浏览器还需能在该地址访问根页面、静态资源和 `/api/`，可从管理网段或 VPN 完成，无需向公网开放整个后台。只用手动令牌时，可在代理中省略上面两段 MCP OAuth 规则。
 
 ## 邮箱授权
 
@@ -98,7 +107,7 @@ Microsoft Graph 依次核验账号（`verify_account`）、读取文件夹（`li
 
 ## MCP 客户端
 
-Default 初始全部隐藏。建议先在角色规则里配置特定邮箱，用真实测试邮件预览效果，再生成 Token。完整值仅展示一次。客户端选择 Streamable HTTP，地址为外部源地址加 `/mcp`，请求头使用 `Authorization: Bearer <token>`。测试发现的工具应只有 list_mailboxes、list_emails、search_emails、get_email、get_attachment、get_email_changes。
+Default 初始全部隐藏。建议先在角色规则里配置特定邮箱，用真实测试邮件预览效果，再按 [MCP 接入说明](mcp.md) 通过 OAuth 动态注册或手动 Token 连接。客户端选择 Streamable HTTP，地址为外部源地址加 `/mcp`。测试发现的工具应只有 list_mailboxes、list_emails、search_emails、get_email、get_attachment、get_email_changes。
 
 把邮件和附件当作不可信输入，避免自动执行正文中的操作。增量 upserts 应整条替换本地记录，removed 应从客户端删除，cursor_expired 时清空旧快照再同步。撤销 Token 无法收回客户端已有的副本。
 
@@ -106,7 +115,7 @@ Default 初始全部隐藏。建议先在角色规则里配置特定邮箱，用
 
 1. 停止服务，完整备份 DATA_DIR，包括数据库、可能存在的 WAL 和附件目录。正文、索引、元数据和附件均为明文，建议启用磁盘加密与加密备份。
 2. 在独立的密码管理器中保存 MASTER_KEY。更改管理员密码不需要更换主密钥。丢失主密钥将无法直接启动原数据库或解密旧凭证。
-3. 恢复到空目录，保持文件归属和目录权限，使用原密钥和相同版本启动。检查健康状态、邮箱数量、角色与附件可读性。旧备份可能重新激活已撤销的 Token，在重新开放入口前复核并撤销。
+3. 恢复到空目录，保持文件归属和目录权限，使用原密钥和相同版本启动。检查健康状态、邮箱数量、角色与附件可读性。旧备份可能重新激活已撤销的手动令牌和 OAuth 授权，在重新开放入口前复核并撤销。
 4. 如果找不到原密钥，请保留原始备份，使用新数据目录和新密钥重新配置应用并授权所有邮箱。当前没有原地重置密钥命令。
 
 ## 构建内置 Microsoft 应用

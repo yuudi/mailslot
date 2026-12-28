@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -92,6 +92,85 @@ test("embedded admin panel with an isolated data directory", async (t) => {
   await btn("Close").click();
   await btn("Revoke").click();
   await see("Revoked");
+  // Use a separate origin for the client's callback, intercepted locally.
+  const callback = "https://mcp-client.example/callback";
+  await p.route(callback + "**", (route) =>
+    route.fulfill({ contentType: "text/plain", body: "Client callback" }),
+  );
+  const registered = await fetch(origin + "/oauth/register", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      client_name: "Browser fixture",
+      redirect_uris: [callback],
+      token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"],
+    }),
+  });
+  assert.equal(registered.status, 201);
+  const { client_id } = await registered.json();
+  const verifier = randomBytes(32).toString("base64url");
+  const resource = origin + "/mcp";
+  const authorize =
+    origin +
+    "/oauth/authorize?" +
+    new URLSearchParams({
+      client_id,
+      redirect_uri: callback,
+      resource,
+      state: "browser-state",
+      response_type: "code",
+      scope: "mcp:read",
+      code_challenge_method: "S256",
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    });
+  await btn("Sign out").click();
+  await see("Admin sign in");
+  await p.goto(authorize);
+  await p.locator("input[type=password]").fill(password);
+  await btn("Sign in").click();
+  await see("Browser fixture");
+  await see(callback);
+  assert.equal(await btn("Approve").isDisabled(), true);
+  await btn("Deny").click();
+  await p.waitForURL(callback + "**");
+  assert.equal(new URL(p.url()).searchParams.get("error"), "access_denied");
+  await p.goto(authorize);
+  await p.getByLabel("Access role").selectOption("default");
+  await btn("Approve").click();
+  await p.waitForURL(callback + "**");
+  const result = new URL(p.url()).searchParams;
+  assert.equal(result.get("state"), "browser-state");
+  assert.equal(result.get("iss"), origin);
+  const exchange = await fetch(origin + "/oauth/token", {
+    method: "POST",
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code: result.get("code"),
+      client_id,
+      redirect_uri: callback,
+      resource,
+      code_verifier: verifier,
+    }),
+  });
+  assert.equal(exchange.status, 200);
+  const { access_token } = await exchange.json();
+  await p.goto(origin + "/#tokens");
+  const grant = p.getByRole("row").filter({ hasText: "Browser fixture" });
+  await grant.getByRole("combobox").selectOption({ label: "Example" });
+  await p.waitForFunction(
+    () =>
+      document
+        .querySelector("section select")
+        ?.selectedOptions[0].textContent.trim() === "Example",
+  );
+  await grant.getByRole("button", { name: "Revoke" }).click();
+  await grant.getByText("Revoked").waitFor();
+  const revoked = await fetch(resource, {
+    method: "POST",
+    headers: { Authorization: "Bearer " + access_token },
+  });
+  assert.equal(revoked.status, 401);
   await nav("Settings");
   await btn("Save settings").click();
   await see("Settings saved");

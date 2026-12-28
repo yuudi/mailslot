@@ -1,8 +1,34 @@
 # 通过 MCP 读取邮件
 
-管理员先在「角色与规则」中选择邮箱、设置规则，并用一封真实邮件测试最终可见内容。内置的 Default 角色初始隐藏所有邮件。再在「MCP 接入」创建绑定角色的 Token，立即将完整值保存到客户端的密钥存储。后台之后只展示前缀。
+管理员先在「角色与规则」中选择邮箱、设置规则，并用一封真实邮件测试最终可见内容。内置的 Default 角色初始隐藏所有邮件。MCP 客户端使用 Streamable HTTP，服务地址为 `BASE_URL/mcp`。可选 OAuth 或手动令牌，两种方式共用角色和六个只读工具。邮箱服务商的 OAuth 凭证不能用于 MCP。
 
-在支持 Streamable HTTP 的 MCP 客户端中，将服务 URL 设为 `https://mail.example.org/mcp`，将请求头设为 `Authorization: Bearer <token>`。替换域名和 Token。远程访问需要在反向代理启用 HTTPS，并向服务转发 Authorization。服务不接受 URL 中的 Token，也不通过邮箱 OAuth 验证 Agent。
+## OAuth 连接
+
+1. 在支持动态客户端注册（DCR）的客户端中添加 `https://mail.example.org/mcp`，替换成实际地址。选择 OAuth，无需设置 Authorization 请求头或填写 Google、Microsoft 的应用凭证。
+2. 在浏览器打开的 Mailslot 页面登录管理员账号。核对服务地址、客户端和完整回调地址。客户端名称由注册方自行填写，不能证明身份。只批准自己刚发起且能确认回调地址的请求。
+3. 选择访问角色并批准，浏览器会返回客户端。拒绝会向已登记的回调返回 `access_denied`。授权请求有效期为 10 分钟，授权码仅可使用一次，有效期为 2 分钟。
+4. 在「MCP 接入 → OAuth 授权」查看授权、最近使用时间和到期时间。改绑角色需确认，旧游标会失效。编辑存在有效 OAuth 授权的角色也需再次确认。撤销会立即停止访问和刷新，删除角色会移除对应的授权。
+
+访问令牌最长有效 1 小时。授权自签发起有效 30 天，刷新不延长该期限。刷新时原访问令牌和刷新令牌均失效，同一授权的游标仍有效。客户端应串行刷新并一起保存两个新令牌。重复提交已用的刷新令牌会撤销整份授权，需要重新连接。授权到期、撤销或变更 `BASE_URL` 后，请重新发起授权。
+
+### 客户端开发与排查
+
+服务按 [MCP 授权规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) 提供资源元数据和授权服务器发现，采用公开客户端动态注册。只支持客户端 ID 元数据文档（CIMD）或要求客户端密钥的软件可改用下文的手动令牌。
+
+| 请求 | 约定 |
+|---|---|
+| `GET /.well-known/oauth-protected-resource/mcp` | 未认证的 `/mcp` 请求通过 401 的 `WWW-Authenticate` 指向这里。也支持无 `/mcp` 后缀的发现地址 |
+| `GET /.well-known/oauth-authorization-server` | 返回签发方、端点、授权类型和 PKCE 方法 |
+| `POST /oauth/register` | JSON 提交 `client_name`、`redirect_uris`、`token_endpoint_auth_method: "none"` 和 `grant_types: ["authorization_code","refresh_token"]`。回调必须是 HTTPS 或回环 HTTP 地址，授权时逐字匹配 |
+| `GET /oauth/authorize` | 发送 `response_type=code`、`client_id`、`redirect_uri`、`state`、`resource`、`scope=mcp:read` 和 PKCE S256 挑战。回调中校验 `state` 与 `iss` |
+| `POST /oauth/token` | 表单提交 `client_id`、`grant_type=authorization_code`、`code`、`redirect_uri`、`code_verifier` 和 `resource`。刷新使用 `grant_type=refresh_token`、`client_id`、`refresh_token` 与同一 `resource` |
+| `POST /oauth/revoke` | 表单提交 `client_id` 和 `token`，使用当前访问令牌或刷新令牌撤销授权 |
+
+`resource` 必须与 `BASE_URL/mcp` 一致，包括端口和路径。刷新时省略该字段会沿用原资源。出现 `invalid_target` 请检查服务地址，出现 `invalid_grant` 请检查授权码、回调地址、PKCE 和刷新令牌是否已用或过期。远程 HTTP 地址不会启用 MCP OAuth。反向代理需放行发现与授权端点，管理员浏览器还需能访问后台，见[部署文档](deployment.md#网络边界)。
+
+## 手动 Bearer 令牌
+
+在「MCP 接入」创建绑定角色的 Token，立即将完整值保存到客户端的密钥存储。后台之后只展示前缀。将请求头设为 `Authorization: Bearer <token>`。远程访问需在反向代理启用 HTTPS，并向服务转发 Authorization。服务不接受 URL 中的 Token。
 
 ## 验证连接
 

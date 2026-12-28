@@ -29,6 +29,7 @@ var (
 
 type principal struct {
 	id, name       string
+	digest         [32]byte
 	epoch, version int64
 	role           Role
 	reads          map[string]string
@@ -38,9 +39,11 @@ type identity struct{}
 func (s *Service) authenticate(ctx context.Context, key string) (principal, error) {
 	var p principal
 	var data []byte
-	digest := sha256.Sum256([]byte(key))
+	p.digest = sha256.Sum256([]byte(key))
 	e := s.db.QueryRowContext(ctx, `SELECT t.id,t.name,t.epoch,r.version,r.data FROM tokens t JOIN roles r ON t.role_id=r.id
- WHERE t.digest=? AND t.revoked=0 AND (t.expires_at=0 OR t.expires_at>unixepoch())`, digest[:]).Scan(&p.id, &p.name, &p.epoch, &p.version, &data)
+ LEFT JOIN oauth_grants g ON g.id=t.id
+ WHERE t.digest=? AND t.revoked=0 AND (t.expires_at=0 OR t.expires_at>unixepoch())
+ AND (g.id IS NULL OR (g.resource=? AND g.expires_at>unixepoch()))`, p.digest[:], s.baseURL+"/mcp").Scan(&p.id, &p.name, &p.epoch, &p.version, &data)
 	if e != nil || json.Unmarshal(data, &p.role) != nil || p.role.compile() != nil {
 		return p, unauthorized
 	}
@@ -54,13 +57,13 @@ func (s *Service) valid(ctx context.Context, p principal) bool {
 	var ok int
 	reads, _ := json.Marshal(p.reads)
 	return s.db.QueryRowContext(ctx, `SELECT 1 FROM tokens t JOIN roles r ON t.role_id=r.id
- WHERE t.id=? AND t.epoch=? AND r.version=? AND t.revoked=0 AND (t.expires_at=0 OR t.expires_at>unixepoch())
+ WHERE t.id=? AND t.digest=? AND t.epoch=? AND r.version=? AND t.revoked=0 AND (t.expires_at=0 OR t.expires_at>unixepoch())
  AND NOT EXISTS (
  SELECT 1 FROM json_each(?) j WHERE NOT EXISTS (
  SELECT 1 FROM visibility v JOIN messages m ON m.id=v.message_id JOIN mailboxes b ON b.id=m.mailbox_id
  WHERE v.role_id=r.id AND v.version=r.version AND v.message_id=j.key AND hex(v.generation)=j.value
  AND b.status IN ('active','paused')
- ))`, p.id, p.epoch, p.version, string(reads)).Scan(&ok) == nil
+ ))`, p.id, p.digest[:], p.epoch, p.version, string(reads)).Scan(&ok) == nil
 }
 func add[I any](srv *mcp.Server, s *Service, name, description string, run func(context.Context, principal, I) (object, error)) {
 	mcp.AddTool(srv, &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
@@ -123,7 +126,14 @@ func (s *Service) handler() http.Handler {
 				return
 			}
 		}
-		w.Header().Set("WWW-Authenticate", "Bearer")
+		challenge := "Bearer"
+		if s.baseURL != "" {
+			challenge += ` resource_metadata="` + s.baseURL + resourceMetadata + `", scope="` + oauthScope + `"`
+			if len(parts) > 0 {
+				challenge += `, error="invalid_token"`
+			}
+		}
+		w.Header().Set("WWW-Authenticate", challenge)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 	})
 }

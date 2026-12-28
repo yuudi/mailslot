@@ -20,6 +20,8 @@ type Role struct {
 	Mailboxes   []string           `json:"mailboxes"`
 	Global      RuleSet            `json:"global"`
 	Overrides   map[string]RuleSet `json:"overrides"`
+	Version     int64              `json:"version,omitempty"`
+	OAuthCount  int                `json:"oauth_count"`
 	TokenCount  int                `json:"token_count"`
 }
 type RuleSet struct {

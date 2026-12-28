@@ -33,7 +33,7 @@ chmod 600 .env
 
 将输出填入 `.env` 的 `MASTER_KEY`，另外设置独立的 `ADMIN_PASSWORD`。执行 `./build/mailslot`，打开 <http://localhost:8080> 以 `admin` 登录。前端已内嵌，运行时无需 Node.js。默认监听所有网卡，单机使用建议设置 `LISTEN_ADDR=127.0.0.1:8080`。
 
-在后台添加邮箱，检查同步状态。配置角色并预览邮件的可见字段，然后生成 Bearer Token。将支持 Streamable HTTP 的 MCP 客户端指向 `http://localhost:8080/mcp`，设置请求头 `Authorization: Bearer <token>`。不要将令牌放在 URL 中。
+在后台添加邮箱，检查同步状态。配置角色并预览邮件的可见字段。将 Streamable HTTP 客户端指向 `http://localhost:8080/mcp`。支持 OAuth 动态注册的客户端可直接发起连接，在浏览器中登录 Mailslot 并选择角色。也可以在「MCP 接入」生成手动令牌，设置请求头 `Authorization: Bearer <token>`。不要将令牌放在 URL 中。远程使用请配置 HTTPS 和 `BASE_URL`。
 
 ## 开发和验证
 

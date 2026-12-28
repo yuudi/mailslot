@@ -19,6 +19,7 @@
   import Messages from "./Messages.svelte";
   import Roles from "./Roles.svelte";
   import Tokens from "./Tokens.svelte";
+  import MCPConsent from "./MCPConsent.svelte";
   import Preferences from "./Preferences.svelte";
   const pages = $derived([
     ["overview", t("Overview", "概览"), LayoutDashboard, Dashboard],
@@ -29,6 +30,10 @@
     ["settings", t("Settings", "系统设置"), Settings, Preferences],
   ] as const);
   let route = $state(location.hash.slice(1));
+  let consent = $derived(route === "oauth" || route.startsWith("oauth?"));
+  let requestId = $derived(
+    new URLSearchParams(route.slice("oauth?".length)).get("request") || "",
+  );
   let page = $derived(pages.find((p) => p[0] === route) || pages[0]);
   let Component = $derived(page[3]);
   let ready = $state(false);
@@ -77,7 +82,13 @@
   }}
 />
 <svelte:head>
-  <title>{app.session ? page[1] : t("Sign in", "登录")} · Mailslot</title>
+  <title
+    >{app.session
+      ? consent
+        ? t("Authorize MCP access", "授权 MCP 访问")
+        : page[1]
+      : t("Sign in", "登录")} · Mailslot</title
+  >
 </svelte:head>
 {#snippet brand()}
   <div class="brand"><span><Mail strokeWidth={2.2} /></span>Mailslot</div>
@@ -111,6 +122,14 @@
     <form class="login" onsubmit={login}>
       <header>{@render brand()}{@render language()}</header>
       <h1>{t("Admin sign in", "管理员登录")}</h1>
+      {#if consent}
+        <p>
+          {t(
+            "Sign in to review the MCP access request.",
+            "请登录以查看 MCP 访问请求。",
+          )}
+        </p>
+      {/if}
       {@render alert()}
       <label>
         {t("Username", "用户名")}<input
@@ -131,6 +150,14 @@
         {t("Sign in", "登录")}<ArrowRight />
       </button>
     </form>
+  </main>
+{:else if consent}
+  <main class="center">
+    <section class="login consent-card">
+      <header>{@render brand()}{@render language()}</header>
+      {@render alert()}
+      {#key requestId}<MCPConsent {requestId} />{/key}
+    </section>
   </main>
 {:else}
   <aside class={{ expanded }}>
@@ -185,3 +212,9 @@
     {/key}
   </main>
 {/if}
+
+<style>
+  .consent-card {
+    width: min(100%, 620px);
+  }
+</style>

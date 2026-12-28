@@ -56,8 +56,8 @@ func Run(ctx context.Context, db *sql.DB) {
 		case <-ctx.Done():
 			return
 		case <-cleanup.C:
-			if _, err := db.ExecContext(ctx, cleanupHistory); err != nil && ctx.Err() == nil {
-				slog.Warn("cursor cleanup failed")
+			if _, err := db.ExecContext(ctx, cleanupHistory+cleanupOAuth); err != nil && ctx.Err() == nil {
+				slog.Warn("access cleanup failed")
 			}
 		case <-wait.C:
 			n, err := indexBatch(ctx, db)

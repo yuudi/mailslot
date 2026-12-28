@@ -192,6 +192,8 @@ export type Role = {
   global: RuleSet;
   overrides: Record<string, RuleSet>;
   token_count: number;
+  oauth_count: number;
+  version: number;
 };
 export type Message = {
   id: string;

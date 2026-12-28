@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import Plus from "@lucide/svelte/icons/plus";
   import {
+    APIError,
     type Role,
     type Detail,
     type Message,
@@ -40,6 +41,8 @@
           global: { rules: [], default: { kind: "deny", fields: [] } },
           overrides: {},
           token_count: 0,
+          oauth_count: 0,
+          version: 0,
         };
     scope = query = "";
     messages = [];
@@ -47,8 +50,30 @@
   }
   async function save() {
     if (!draft) return;
-    if (draft.id) await request("roles/" + draft.id, "PUT", draft);
-    else await request("roles", "POST", draft);
+    const role = $state.snapshot(draft);
+    if (role.id) {
+      const path = "roles/" + role.id;
+      try {
+        await request(path, "PUT", role);
+      } catch (error) {
+        if (
+          !(error instanceof APIError) ||
+          error.status !== 409 ||
+          error.message !== "oauth_confirmation_required"
+        )
+          throw error;
+        if (
+          !confirm(
+            t(
+              "This role has active MCP OAuth authorizations. Changing its rules or mailboxes can expand their access. Save these changes?",
+              "该角色有生效中的 MCP OAuth 授权。修改规则或邮箱范围可能扩大授权范围。确定保存？",
+            ),
+          )
+        )
+          return;
+        await request(path + "?confirm_oauth=true", "PUT", role);
+      }
+    } else await request("roles", "POST", role);
     draft = undefined;
     await update();
   }
@@ -67,8 +92,20 @@
     if (
       confirm(
         t(
-          "Delete " + r.name + " and revoke " + r.token_count + " tokens?",
-          "删除 " + r.name + " 并撤销 " + r.token_count + " 个令牌？",
+          "Delete " +
+            r.name +
+            " and revoke " +
+            r.token_count +
+            " bearer tokens and " +
+            r.oauth_count +
+            " OAuth grants?",
+          "删除 " +
+            r.name +
+            " 并撤销 " +
+            r.token_count +
+            " 个 Bearer 令牌和 " +
+            r.oauth_count +
+            " 个 OAuth 授权？",
         ),
       )
     )
@@ -99,7 +136,7 @@
     <table>
       <thead>
         <tr>
-          {#each [t("Role", "角色"), t("Mailboxes", "邮箱"), t("Rules", "规则"), t("Tokens", "令牌"), t("Actions", "操作")] as h}<th>
+          {#each [t("Role", "角色"), t("Mailboxes", "邮箱"), t("Rules", "规则"), t("Tokens", "令牌"), t("OAuth grants", "OAuth 授权"), t("Actions", "操作")] as h}<th>
               {h}
             </th>{/each}
         </tr>
@@ -121,6 +158,7 @@
                 )}
             </td>
             <td>{r.token_count}</td>
+            <td>{r.oauth_count}</td>
             <td>
               <div class="row">
                 <button onclick={() => edit(r)}>

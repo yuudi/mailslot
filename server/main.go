@@ -47,7 +47,7 @@ func readConfig() (config, error) {
 		return c, errors.New("DATA_DIR and LISTEN_ADDR cannot be empty")
 	}
 	u, err := url.Parse(c.base)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || strings.Contains(c.base, "#") || (u.Scheme != "http" && u.Scheme != "https") {
 		return c, errors.New("BASE_URL must be an HTTP(S) origin")
 	}
 	if c.level.UnmarshalText([]byte(env("LOG_LEVEL", "info"))) != nil {

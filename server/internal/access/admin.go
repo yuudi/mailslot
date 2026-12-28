@@ -25,6 +25,7 @@ type Service struct {
 	db         *sql.DB
 	sync       Sync
 	publicHost string
+	baseURL    string
 }
 
 const schema = `
@@ -37,18 +38,21 @@ DELETE FROM cursors WHERE ts<=unixepoch()-5184000;
 `
 
 func New(db *sql.DB, sync Sync, baseURL ...string) (*Service, error) {
-	var host string
+	var host, base string
 	if len(baseURL) > 0 {
 		u, e := url.Parse(baseURL[0])
 		if e != nil {
 			return nil, e
 		}
 		host = u.Host
+		if secureOAuthURL(u) {
+			base = strings.TrimRight(baseURL[0], "/")
+		}
 	}
-	if _, err := db.Exec(schema + visibilitySchema + historySchema + cleanupHistory); err != nil {
+	if _, err := db.Exec(schema + oauthSchema + visibilitySchema + historySchema + cleanupHistory + cleanupOAuth); err != nil {
 		return nil, err
 	}
-	return &Service{db: db, sync: sync, publicHost: host}, nil
+	return &Service{db: db, sync: sync, publicHost: host, baseURL: base}, nil
 }
 
 type queryer interface {
@@ -56,7 +60,10 @@ type queryer interface {
 }
 
 func roles(db queryer) ([]Role, error) {
-	rows, e := db.Query("SELECT data,(SELECT count(*) FROM tokens WHERE role_id=roles.id AND revoked=0) FROM roles ORDER BY rowid")
+	rows, e := db.Query(`SELECT data,version,
+	(SELECT count(*) FROM tokens WHERE role_id=roles.id AND revoked=0 AND id NOT IN (SELECT id FROM oauth_grants)),
+	(SELECT count(*) FROM tokens t JOIN oauth_grants g ON t.id=g.id WHERE t.role_id=roles.id AND t.revoked=0 AND g.expires_at>unixepoch())
+	FROM roles ORDER BY rowid`)
 	if e != nil {
 		return nil, e
 	}
@@ -65,8 +72,9 @@ func roles(db queryer) ([]Role, error) {
 	for rows.Next() {
 		var data []byte
 		var r Role
-		var count int
-		if e = rows.Scan(&data, &count); e != nil {
+		var count, grants int
+		var version int64
+		if e = rows.Scan(&data, &version, &count, &grants); e != nil {
 			return nil, e
 		}
 		if e = json.Unmarshal(data, &r); e != nil {
@@ -75,7 +83,7 @@ func roles(db queryer) ([]Role, error) {
 		if e = r.compile(); e != nil {
 			return nil, e
 		}
-		r.TokenCount = count
+		r.Version, r.TokenCount, r.OAuthCount = version, count, grants
 		list = append(list, r)
 	}
 	return list, rows.Err()
@@ -102,6 +110,7 @@ func (s *Service) removeMailboxRules(tx *sql.Tx, id string, forget bool) error {
 		if forget {
 			r.Mailboxes = slices.DeleteFunc(r.Mailboxes, func(v string) bool { return v == id })
 		}
+		r.Version, r.TokenCount, r.OAuthCount = 0, 0, 0
 		data, _ := json.Marshal(r)
 		if _, e = tx.Exec("UPDATE roles SET data=?,version=version+1 WHERE id=?", string(data), r.ID); e != nil {
 			return e
@@ -139,9 +148,15 @@ type endpoint func(*http.Request) (any, error)
 
 func (s *Service) Register(api, public *http.ServeMux) {
 	public.Handle("/mcp", s.handler())
+	s.registerOAuth(public)
 	for pattern, h := range map[string]endpoint{
-		"GET /api/roles":  func(*http.Request) (any, error) { return roles(s.db) },
-		"POST /api/roles": s.saveRole, "PUT /api/roles/{id}": s.saveRole, "POST /api/roles/{id}/duplicate": s.saveRole,
+		"GET /api/mcp-oauth/requests/{request}":  s.oauthConsent,
+		"POST /api/mcp-oauth/requests/{request}": s.oauthConsent,
+		"GET /api/mcp-oauth/grants":              s.oauthGrants,
+		"PUT /api/mcp-oauth/grants/{id}":         s.saveOAuthGrant,
+		"DELETE /api/mcp-oauth/grants/{id}":      s.saveOAuthGrant,
+		"GET /api/roles":                         func(*http.Request) (any, error) { return roles(s.db) },
+		"POST /api/roles":                        s.saveRole, "PUT /api/roles/{id}": s.saveRole, "POST /api/roles/{id}/duplicate": s.saveRole,
 		"DELETE /api/roles/{id}": s.deleteRole,
 		"GET /api/tokens":        s.tokens, "POST /api/tokens": s.saveToken, "PUT /api/tokens/{id}": s.saveToken, "DELETE /api/tokens/{id}": s.saveToken,
 		"GET /api/messages": s.messages, "GET /api/messages/{id}": s.preview, "POST /api/preview": s.preview,
@@ -154,6 +169,8 @@ func (s *Service) Register(api, public *http.ServeMux) {
 				switch err {
 				case invalid, invalidRule:
 					status, code = 400, err.Error()
+				case oauthConfirmation:
+					status, code = 409, err.Error()
 				case sql.ErrNoRows:
 					status, code = 404, "not_found"
 				}
@@ -183,20 +200,41 @@ func (s *Service) saveRole(req *http.Request) (any, error) {
 	} else {
 		r.ID = id
 	}
-	r.TokenCount = 0
 	if strings.TrimSpace(r.Name) == "" {
 		return nil, invalid
 	}
 	if e := r.compile(); e != nil {
 		return nil, e
 	}
+	r.Version, r.TokenCount, r.OAuthCount = 0, 0, 0
 	data, _ := json.Marshal(r)
 	if req.Method == "POST" {
 		_, e := s.db.Exec("INSERT INTO roles(id,data) VALUES(?,?)", r.ID, string(data))
+		r.Version = 1
 		return r, e
 	}
-	res, e := s.db.Exec("UPDATE roles SET data=?,version=version+1 WHERE id=?", string(data), id)
-	return r, affected(res, e)
+	// Serialize confirmation with code redemption and grant reassignment.
+	tx, e := s.db.BeginTx(req.Context(), nil)
+	if e != nil {
+		return nil, e
+	}
+	defer tx.Rollback()
+	if req.URL.Query().Get("confirm_oauth") != "true" {
+		var active bool
+		e = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM tokens t JOIN oauth_grants g ON g.id=t.id
+		 WHERE t.role_id=? AND t.revoked=0 AND g.expires_at>unixepoch())`, id).Scan(&active)
+		if e != nil {
+			return nil, e
+		}
+		if active {
+			return nil, oauthConfirmation
+		}
+	}
+	e = tx.QueryRow("UPDATE roles SET data=?,version=version+1 WHERE id=? RETURNING version", string(data), id).Scan(&r.Version)
+	if e != nil {
+		return nil, e
+	}
+	return r, tx.Commit()
 }
 func affected(res sql.Result, e error) error {
 	if e != nil {
@@ -216,7 +254,7 @@ func (s *Service) deleteRole(req *http.Request) (any, error) {
 	return object{}, affected(s.db.Exec("DELETE FROM roles WHERE id=?", id))
 }
 func (s *Service) tokens(*http.Request) (any, error) {
-	rows, e := s.db.Query(`SELECT id,name,prefix,role_id,created_at,last_used,expires_at,CASE WHEN revoked THEN 'revoked' WHEN expires_at>0 AND expires_at<=unixepoch() THEN 'expired' ELSE 'active' END FROM tokens ORDER BY rowid DESC`)
+	rows, e := s.db.Query(`SELECT id,name,prefix,role_id,created_at,last_used,expires_at,CASE WHEN revoked THEN 'revoked' WHEN expires_at>0 AND expires_at<=unixepoch() THEN 'expired' ELSE 'active' END FROM tokens WHERE id NOT IN (SELECT id FROM oauth_grants) ORDER BY rowid DESC`)
 	if e != nil {
 		return nil, e
 	}
@@ -236,7 +274,7 @@ func (s *Service) tokens(*http.Request) (any, error) {
 func (s *Service) saveToken(req *http.Request) (any, error) {
 	id := req.PathValue("id")
 	if req.Method == "DELETE" {
-		return object{}, affected(s.db.Exec("UPDATE tokens SET revoked=1 WHERE id=?", id))
+		return object{}, affected(s.db.Exec("UPDATE tokens SET revoked=1 WHERE id=? AND id NOT IN (SELECT id FROM oauth_grants)", id))
 	}
 	var t struct {
 		Name    string `json:"name"`
@@ -250,7 +288,7 @@ func (s *Service) saveToken(req *http.Request) (any, error) {
 		return nil, e
 	}
 	if req.Method == "PUT" {
-		return object{}, affected(s.db.Exec("UPDATE tokens SET epoch=epoch+(role_id<>?),role_id=? WHERE id=? AND revoked=0", t.RoleID, t.RoleID, id))
+		return object{}, affected(s.db.Exec("UPDATE tokens SET epoch=epoch+(role_id<>?),role_id=? WHERE id=? AND revoked=0 AND id NOT IN (SELECT id FROM oauth_grants)", t.RoleID, t.RoleID, id))
 	}
 	if strings.TrimSpace(t.Name) == "" || t.Expires < 0 {
 		return nil, invalid
