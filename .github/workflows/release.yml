@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v**'
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    if: github.event.created
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Check for an existing release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
+            if [[ $draft == true ]]; then
+              echo 'state=draft' >> "$GITHUB_OUTPUT"
+            else
+              echo 'state=published' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Build release archives
+        if: steps.release.outputs.state != 'published'
+        run: make release
+        env:
+          MAILSLOT_MICROSOFT_CLIENT_ID: ${{ secrets.MAILSLOT_MICROSOFT_CLIENT_ID }}
+
+      - name: Publish GitHub release
+        if: steps.release.outputs.state != 'published'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_STATE: ${{ steps.release.outputs.state }}
+        run: |
+          assets=(build/mailslot-linux-{amd64,arm64}.tar.gz build/SHA256SUMS)
+          if [[ $RELEASE_STATE == draft ]]; then
+            gh release upload "$GITHUB_REF_NAME" --clobber "${assets[@]}"
+            gh release edit "$GITHUB_REF_NAME" --draft=false
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${assets[@]}"
+          fi
+
+      - name: Restore binaries from the published release
+        if: steps.release.outputs.state == 'published'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          release_dir=$(mktemp -d)
+          gh release download "$GITHUB_REF_NAME" --dir "$release_dir" \
+            --pattern mailslot-linux-amd64.tar.gz \
+            --pattern mailslot-linux-arm64.tar.gz \
+            --pattern SHA256SUMS
+          cd "$release_dir"
+          sha256sum mailslot-linux-{amd64,arm64}.tar.gz | diff SHA256SUMS -
+          for arch in amd64 arm64; do
+            name=mailslot-linux-$arch
+            mkdir -p "$GITHUB_WORKSPACE/build/$name"
+            tar -xOf "$name.tar.gz" "$name/mailslot" > "$GITHUB_WORKSPACE/build/$name/mailslot"
+          done
+
+      - name: Push Docker image to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          LC_ALL: C
+        run: |
+          image_tag=$GITHUB_REF_NAME
+          # Git allows characters and lengths that Docker tags do not.
+          if [[ ! $image_tag =~ ^v[A-Za-z0-9_.-]{0,127}$ ]]; then
+            digest=$(printf '%s' "$image_tag" | sha256sum)
+            image_tag=${image_tag//[^A-Za-z0-9_.-]/-}
+            image_tag="git-${image_tag:0:111}-${digest:0:12}"
+          fi
+
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --driver docker-container --use
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --build-context prebuilt=./build \
+            --build-arg BINARY_STAGE=prebuilt \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "ghcr.io/${GITHUB_REPOSITORY,,}:$image_tag" \
+            --tag "ghcr.io/${GITHUB_REPOSITORY,,}:latest" \
+            --push .

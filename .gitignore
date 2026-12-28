@@ -1,0 +1,27 @@
+# Operating Systems
+.DS_Store
+.DS_Store?
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# IDEs
+.vscode/
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+
+.env
+.env.*
+!.env.example
+/data/
+/server/data/
+/server/mailslot
+/server/internal/webui/dist/
+/build/

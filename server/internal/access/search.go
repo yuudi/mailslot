@@ -1,0 +1,227 @@
+package access
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/yuudi/mailslot/server/internal/model"
+)
+
+type Page struct {
+	Cursor string `json:"cursor,omitempty" jsonschema:"Opaque cursor from the previous response"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"Page size (default 20, maximum 100)"`
+}
+type List struct {
+	Page
+	MailboxID string `json:"mailbox_id,omitempty"`
+	Snippet   *int   `json:"snippet_length,omitempty" jsonschema:"Up to 500 characters. Set to 0 to omit."`
+}
+type Search struct {
+	List
+	Query         string `json:"query,omitempty" jsonschema:"Case insensitive substring in a visible field"`
+	From          string `json:"from,omitempty"`
+	To            string `json:"to,omitempty"`
+	CC            string `json:"cc,omitempty"`
+	Domain        string `json:"from_domain,omitempty"`
+	Folder        string `json:"folder,omitempty"`
+	Label         string `json:"label,omitempty"`
+	Attachment    *bool  `json:"has_attachment,omitempty"`
+	Since         string `json:"since,omitempty" jsonschema:"Inclusive received time (RFC3339)"`
+	Before        string `json:"before,omitempty" jsonschema:"Exclusive received time (RFC3339)"`
+	since, before time.Time
+}
+
+func (p *Page) validate() error {
+	if p.Limit == 0 {
+		p.Limit = 20
+	}
+	if p.Limit < 1 || p.Limit > 100 {
+		return invalid
+	}
+	return nil
+}
+func (q *Search) validate() error {
+	if q.Snippet == nil {
+		n := 200
+		q.Snippet = &n
+	}
+	if *q.Snippet < 0 || *q.Snippet > 500 {
+		return invalid
+	}
+	var err error
+	if q.Since != "" {
+		q.since, err = time.Parse(time.RFC3339, q.Since)
+		if err != nil {
+			return invalid
+		}
+	}
+	if q.Before != "" {
+		q.before, err = time.Parse(time.RFC3339, q.Before)
+		if err != nil {
+			return invalid
+		}
+	}
+	return q.Page.validate()
+}
+func has(v []string, q string, addr bool) bool {
+	return slices.ContainsFunc(v, func(s string) bool {
+		if addr {
+			s = address(s)
+		}
+		return strings.EqualFold(q, s)
+	})
+}
+func (q Search) matches(m model.Message, b model.Mailbox, a Action) bool {
+	if a.Kind == "deny" {
+		return false
+	}
+	if q.MailboxID != "" && (!a.shows("mailbox") || b.ID != q.MailboxID) {
+		return false
+	}
+	t := time.Unix(m.ReceivedAt, 0)
+	if q.Since != "" && t.Before(q.since) || q.Before != "" && !t.Before(q.before) {
+		return false
+	}
+	if q.From != "" && (!a.shows("from") || !strings.EqualFold(address(m.From), q.From)) {
+		return false
+	}
+	if q.Domain != "" && (!a.shows("from") || !strings.HasSuffix(strings.ToLower(address(m.From)), "@"+strings.ToLower(q.Domain))) {
+		return false
+	}
+	if q.To != "" && (a.Kind != "allow" || !has(m.To, q.To, true)) {
+		return false
+	}
+	if q.CC != "" && (a.Kind != "allow" || !has(m.CC, q.CC, true)) {
+		return false
+	}
+	if q.Folder != "" && (!a.shows("folders") || !has(m.Folders, q.Folder, false)) {
+		return false
+	}
+	if q.Label != "" && (!a.shows("folders") || !has(m.Labels, q.Label, false)) {
+		return false
+	}
+	if q.Attachment != nil && (!a.shows("attachments") || *q.Attachment != (len(m.Attachments) > 0)) {
+		return false
+	}
+	if q.Query == "" {
+		return true
+	}
+	if a.shows("subject") && contains(m.Subject, q.Query) || a.shows("from") && contains(m.From, q.Query) {
+		return true
+	}
+	if a.shows("attachments") {
+		for _, at := range m.Attachments {
+			if contains(at.Name, q.Query) {
+				return true
+			}
+		}
+	}
+	if a.Kind == "allow" {
+		if contains(m.Text, q.Query) {
+			return true
+		}
+		for _, list := range [][]string{m.To, m.CC} {
+			for _, v := range list {
+				if contains(v, q.Query) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+func active(m model.Message, b model.Mailbox) bool {
+	return (b.Status == "active" || b.Status == "paused") && model.InScope(b, m)
+}
+
+func (s *Service) message(id, role string) (model.Message, model.Mailbox, string, error) {
+	var data []byte
+	var m model.Message
+	var b model.Mailbox
+	var generation string
+	e := s.db.QueryRow("SELECT m.data,hex(v.generation) FROM messages m LEFT JOIN visibility v ON v.message_id=m.id AND v.role_id=? WHERE m.id=?", role, id).Scan(&data, &generation)
+	if e == nil {
+		e = json.Unmarshal(data, &m)
+	}
+	if e == nil {
+		b, e = model.Lookup(s.db, m.MailboxID)
+	}
+	return m, b, generation, e
+}
+
+// FTS only selects candidates. The caller rechecks the keyword against
+// individually visible fields before counting any result towards a page.
+func (s *Service) scan(ctx context.Context, p *principal, q, mailboxID string, visit func(model.Message, model.Mailbox, string) bool) error {
+	sql := `SELECT m.data,b.id,b.address,b.status,b.scope,b.start_utc,b.complete,b.last_success,b.last_error,b.interval,hex(v.generation)
+ FROM messages m JOIN mailboxes b ON b.id=m.mailbox_id LEFT JOIN visibility v ON v.message_id=m.id AND v.role_id=? WHERE 1`
+	role := ""
+	if p != nil {
+		role = p.role.ID
+	}
+	args := []any{role}
+	// Use only negative cache hits. Grants are always recomputed from
+	// current rules, even if a background index is already available.
+	if p != nil {
+		sql += " AND b.status IN ('active','paused') AND (v.version IS NOT ? OR v.action IS NOT 'deny')"
+		args = append(args, p.version)
+	}
+	if mailboxID != "" {
+		sql += " AND m.mailbox_id=?"
+		args = append(args, mailboxID)
+	}
+	if utf8.RuneCountInString(q) >= 3 && !strings.ContainsRune(q, 0) {
+		sql += " AND m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)"
+		args = append(args, `"`+strings.ReplaceAll(q, `"`, `""`)+`"`)
+	}
+	rows, e := s.db.QueryContext(ctx, sql+" ORDER BY m.received_at DESC,m.id DESC", args...)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var data []byte
+		var b model.Mailbox
+		var m model.Message
+		var generation string
+		if e = rows.Scan(&data, &b.ID, &b.Address, &b.Status, &b.Scope, &b.StartUTC, &b.Complete, &b.LastSuccess, &b.LastError, &b.Interval, &generation); e != nil {
+			return e
+		}
+		if e = json.Unmarshal(data, &m); e != nil {
+			return e
+		}
+		if !visit(m, b, generation) {
+			break
+		}
+	}
+	return rows.Err()
+}
+func status(b model.Mailbox) object {
+	v := object{"id": b.ID, "address": b.Address, "status": b.Status, "complete": b.Complete, "stale": b.Status == "paused" || b.LastError != "" || !b.Complete || time.Now().Unix()-b.LastSuccess > int64(b.Interval)}
+	if b.LastError != "" {
+		v["last_error"] = "sync_failed"
+	}
+	if b.LastSuccess > 0 {
+		v["last_success"] = date(b.LastSuccess)
+	}
+	return v
+}
+func (s *Service) boxes(ctx context.Context, p principal) (object, error) {
+	if err := s.refresh(ctx, p, ""); err != nil {
+		return nil, err
+	}
+	list := []object{}
+	seen := map[string]bool{}
+	e := s.scan(ctx, &p, "", "", func(m model.Message, b model.Mailbox, gen string) bool {
+		if !seen[b.ID] && active(m, b) && p.role.decide(m, b, nil).shows("mailbox") {
+			p.reads[m.ID] = gen
+			seen[b.ID] = true
+			list = append(list, status(b))
+		}
+		return true
+	})
+	return object{"mailboxes": list}, e
+}

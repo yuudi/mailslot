@@ -1,0 +1,8 @@
+*
+!server
+!web
+web/node_modules
+server/data
+server/internal/webui/dist
+server/mailslot
+**/.env*
