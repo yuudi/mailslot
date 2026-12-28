@@ -14,9 +14,25 @@ import (
 // This keeps successive pages linear in the size of a snapshot, rather than
 // copying the entire set of IDs for every cursor.
 const historySchema = `
+-- Existing messages predate every count-based cursor. Only later inserts
+-- need a sequence, which must not be reused after deleting the newest row.
+CREATE TABLE IF NOT EXISTS message_arrivals(
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ message TEXT NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE
+);
+CREATE TRIGGER IF NOT EXISTS record_arrival AFTER INSERT ON messages BEGIN
+ INSERT INTO message_arrivals(message) VALUES(new.id);
+END;
 CREATE TABLE IF NOT EXISTS streams(
  id TEXT PRIMARY KEY, token TEXT NOT NULL REFERENCES tokens(id) ON DELETE CASCADE,
  revision INTEGER NOT NULL, touched INTEGER NOT NULL
+);
+-- Keep the initial selection independent of current visibility so restoring
+-- access can restore a selected message without admitting skipped history.
+CREATE TABLE IF NOT EXISTS stream_initial(
+ stream TEXT NOT NULL REFERENCES streams(id) ON DELETE CASCADE,
+ message TEXT NOT NULL,
+ PRIMARY KEY(stream,message)
 );
 CREATE TABLE IF NOT EXISTS members(
  stream TEXT NOT NULL REFERENCES streams(id) ON DELETE CASCADE,
@@ -35,9 +51,11 @@ DELETE FROM members WHERE retired<=unixepoch()-5184000;
 `
 
 type revision struct {
-	Stream  string
-	Number  int64
-	Started int64
+	Stream   string
+	Number   int64
+	Started  int64
+	Since    int64
+	AfterSeq *int64
 }
 type checkpoint struct {
 	revision
@@ -95,6 +113,7 @@ func (s *Service) advance(ctx context.Context, p principal, c checkpoint) (strin
 			return "", e
 		}
 	}
+	parent := c.Stream
 	if c.Stream == "" || head != c.Number {
 		// Replaying an old cursor creates an independent branch. No previously
 		// issued cursor can be invalidated or advanced by another reader.
@@ -138,6 +157,16 @@ func (s *Service) advance(ctx context.Context, p principal, c checkpoint) (strin
 	defer insert.Close()
 	for id, fp := range c.updates {
 		if _, e = insert.ExecContext(ctx, c.Stream, id, c.Number, fp); e != nil {
+			return "", e
+		}
+	}
+	if c.AfterSeq != nil && c.Stream != parent {
+		if parent == "" {
+			_, e = tx.ExecContext(ctx, "INSERT INTO stream_initial SELECT stream,message FROM members WHERE stream=?", c.Stream)
+		} else {
+			_, e = tx.ExecContext(ctx, "INSERT INTO stream_initial SELECT ?,message FROM stream_initial WHERE stream=?", c.Stream, parent)
+		}
+		if e != nil {
 			return "", e
 		}
 	}

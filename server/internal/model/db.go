@@ -2,12 +2,34 @@ package model
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"errors"
-	_ "modernc.org/sqlite"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"modernc.org/sqlite"
 )
+
+// Use the same Unicode lowercasing as the final substring check in access.
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("mailslot_lower", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		switch value := args[0].(type) {
+		case string:
+			return strings.ToLower(value), nil
+		case nil:
+			return nil, nil
+		default:
+			return nil, errors.New("mailslot_lower requires text")
+		}
+	})
+}
+
+const searchContent = `concat_ws(char(10),data->>'subject',data->>'from',
+ (SELECT group_concat(value,char(10)) FROM json_each(data,'$.to')),
+ (SELECT group_concat(value,char(10)) FROM json_each(data,'$.cc')),
+ data->>'text',(SELECT group_concat(value->>'name',char(10)) FROM json_each(data,'$.attachments')))`
 
 const schema = `
 CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, value BLOB NOT NULL);
@@ -29,10 +51,7 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE INDEX IF NOT EXISTS chronological ON messages(received_at DESC,id DESC);
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(id UNINDEXED,content,tokenize='trigram');
 CREATE VIEW IF NOT EXISTS searchable AS SELECT rowid AS rid,id,
- concat_ws(char(10),data->>'subject',data->>'from',
- (SELECT group_concat(value,char(10)) FROM json_each(data,'$.to')),
- (SELECT group_concat(value,char(10)) FROM json_each(data,'$.cc')),
- data->>'text',(SELECT group_concat(value->>'name',char(10)) FROM json_each(data,'$.attachments'))) AS content
+ ` + searchContent + ` AS content
  FROM messages;
 CREATE TRIGGER IF NOT EXISTS index_insert AFTER INSERT ON messages BEGIN
  INSERT INTO messages_fts(rowid,id,content) SELECT rid,id,content FROM searchable WHERE rid=new.rowid;
@@ -45,6 +64,14 @@ CREATE TRIGGER IF NOT EXISTS index_delete AFTER DELETE ON messages BEGIN
  DELETE FROM messages_fts WHERE rowid=old.rowid;
 END;
 PRAGMA user_version=1;`
+
+const migrateSearchV2 = `
+DROP VIEW searchable;
+CREATE VIEW searchable AS SELECT rowid AS rid,id,
+ mailslot_lower(` + searchContent + `) AS content FROM messages;
+DELETE FROM messages_fts;
+INSERT INTO messages_fts(rowid,id,content) SELECT rid,id,content FROM searchable;
+PRAGMA user_version=2;`
 
 func OpenDB(dir string, v Vault) (db *sql.DB, err error) {
 	abs, e := filepath.Abs(dir)
@@ -93,7 +120,7 @@ func OpenDB(dir string, v Vault) (db *sql.DB, err error) {
 	if e = tx.QueryRow("PRAGMA user_version").Scan(&version); e != nil {
 		return nil, e
 	}
-	if version > 1 {
+	if version > 2 {
 		return nil, errors.New("database version is newer than this binary")
 	}
 	if version == 0 {
@@ -114,6 +141,11 @@ func OpenDB(dir string, v Vault) (db *sql.DB, err error) {
 	}
 	if p, e := v.Open(encoded); e != nil || string(p) != "mailslot/v1" {
 		return nil, errors.New("MASTER_KEY does not match database")
+	}
+	if version < 2 {
+		if _, e = tx.Exec(migrateSearchV2); e != nil {
+			return nil, e
+		}
 	}
 	return db, tx.Commit()
 }

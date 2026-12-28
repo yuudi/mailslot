@@ -13,12 +13,25 @@ import (
 	"github.com/yuudi/mailslot/server/internal/model"
 )
 
-type fakeSync struct{ refresh, downloads int }
+type fakeSync struct {
+	refresh, downloads int
+	attachmentErr      error
+}
 
 func (f *fakeSync) Refresh(context.Context, []string, bool) { f.refresh++ }
-func (f *fakeSync) Attachment(context.Context, model.Message, model.Attachment) ([]byte, error) {
+func (f *fakeSync) AttachmentStatus(context.Context, model.Message, model.Attachment) error {
+	return f.attachmentErr
+}
+func (f *fakeSync) AttachmentRange(_ context.Context, _ model.Message, _ model.Attachment, offset, limit int) ([]byte, int64, error) {
 	f.downloads++
-	return []byte("abcde"), nil
+	if f.attachmentErr != nil {
+		return nil, 0, f.attachmentErr
+	}
+	const data = "abcde"
+	if offset > len(data) {
+		return nil, 0, model.ErrAttachmentOffset
+	}
+	return []byte(data[offset:min(offset+limit, len(data))]), int64(len(data)), nil
 }
 
 type fixture struct {
@@ -173,7 +186,7 @@ func TestChanges(t *testing.T) {
 	x.set(Action{Kind: "partial", Fields: []string{"subject"}})
 	m := x.put(model.Message{RemoteID: "one", Subject: "s", ReceivedAt: 3})
 	x.put(model.Message{RemoteID: "two", ReceivedAt: 2})
-	v := x.call("get_email_changes", object{"limit": 1})
+	v := x.call("get_email_changes", object{"since": "1970-01-01", "limit": 1})
 	if v["has_more"] != true || v["snapshot"] != true {
 		t.Fatal(v)
 	}
@@ -233,7 +246,7 @@ func TestTokenIsolation(t *testing.T) {
 	if clone["token_count"] != float64(0) {
 		t.Fatal(clone)
 	}
-	change := x.call("get_email_changes", object{})
+	change := x.call("get_email_changes", object{"since": "1970-01-01"})
 	x.api("PUT", "/api/tokens/"+id, object{"role_id": clone["id"]})
 	x.fail("get_email_changes", object{"cursor": change["next_cursor"]}, "cursor_expired")
 	x.api("DELETE", "/api/roles/"+clone["id"].(string)+"?confirm=true", nil)
@@ -312,7 +325,7 @@ func TestInFlightRevocation(t *testing.T) {
 				t.Fatal(err)
 			}
 			p.reads = map[string]string{}
-			if _, err = x.s.list(t.Context(), p, Search{}, "list"); err != nil {
+			if _, err = x.s.list(t.Context(), p, listing{}, "list"); err != nil {
 				t.Fatal(err)
 			}
 			if len(p.reads) != 1 || !x.s.valid(t.Context(), p) {
@@ -338,7 +351,7 @@ func TestCursorExpiryAndPausedAccess(t *testing.T) {
 	if v := x.call("get_email", object{"id": m.ID}); v["body"] != m.Text || v["format"] != "text" {
 		t.Fatal(v)
 	}
-	changes := x.call("get_email_changes", object{})
+	changes := x.call("get_email_changes", object{"since": "1970-01-01"})
 	if _, e := x.s.db.Exec("UPDATE cursors SET ts=unixepoch()-5184000"); e != nil {
 		t.Fatal(e)
 	}
@@ -377,7 +390,7 @@ func TestHistoryBranches(t *testing.T) {
 	x.set(Action{Kind: "allow"})
 	a := x.put(model.Message{RemoteID: "A", ReceivedAt: 2})
 	b := x.put(model.Message{RemoteID: "B", ReceivedAt: 1})
-	start := x.call("get_email_changes", object{"limit": 1})["next_cursor"]
+	start := x.call("get_email_changes", object{"since": "1970-01-01", "limit": 1})["next_cursor"]
 	completed := x.call("get_email_changes", object{"cursor": start})["next_cursor"]
 	if _, e := x.s.db.Exec("DELETE FROM messages WHERE id=?", b.ID); e != nil {
 		t.Fatal(e)

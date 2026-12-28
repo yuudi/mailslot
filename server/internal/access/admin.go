@@ -19,7 +19,8 @@ import (
 
 type Sync interface {
 	Refresh(context.Context, []string, bool)
-	Attachment(context.Context, model.Message, model.Attachment) ([]byte, error)
+	AttachmentStatus(context.Context, model.Message, model.Attachment) error
+	AttachmentRange(context.Context, model.Message, model.Attachment, int, int) ([]byte, int64, error)
 }
 type Service struct {
 	db         *sql.DB
@@ -344,7 +345,8 @@ func (s *Service) messages(req *http.Request) (any, error) {
 	}
 	items := []object{}
 	total, visible := 0, 0
-	e = s.scan(req.Context(), nil, q.Get("q"), q.Get("mailbox_id"), func(m model.Message, b model.Mailbox, _ string) bool {
+	filter := messageFilter{query: q.Get("q"), mailboxID: q.Get("mailbox_id")}
+	e = s.scan(req.Context(), nil, filter, func(m model.Message, b model.Mailbox, _ string) bool {
 		if !(Search{Query: q.Get("q")}).matches(m, b, Action{Kind: "allow"}) {
 			return true
 		}

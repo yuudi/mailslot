@@ -181,9 +181,9 @@ func TestChangesRetentionAndClientRemovalSets(t *testing.T) {
 	y := *x
 	y.token = x.createToken(role["id"].(string))
 
-	expiredSnapshot := x.call("get_email_changes", object{})["next_cursor"]
-	fullSnapshot := x.call("get_email_changes", object{})
-	limitedSnapshot := y.call("get_email_changes", object{})
+	expiredSnapshot := x.call("get_email_changes", object{"since": "1970-01-01"})["next_cursor"]
+	fullSnapshot := x.call("get_email_changes", object{"since": "1970-01-01"})
+	limitedSnapshot := y.call("get_email_changes", object{"since": "1970-01-01"})
 	if len(fullSnapshot["upserts"].([]any)) != 2 || len(limitedSnapshot["upserts"].([]any)) != 1 ||
 		limitedSnapshot["upserts"].([]any)[0].(object)["id"] != a.ID {
 		t.Fatal(fullSnapshot, limitedSnapshot)
@@ -244,7 +244,7 @@ func TestRestoringMailboxDoesNotExposePersistedMessages(t *testing.T) {
 		RemoteID: "restoring", Subject: "matched keyword",
 		Attachments: []model.Attachment{{Name: "file.pdf", RemoteID: "file"}},
 	})
-	snapshot := x.call("get_email_changes", object{})
+	snapshot := x.call("get_email_changes", object{"since": "1970-01-01"})
 	if len(snapshot["upserts"].([]any)) != 1 {
 		t.Fatal(snapshot)
 	}

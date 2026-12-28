@@ -15,24 +15,36 @@ type Page struct {
 	Cursor string `json:"cursor,omitempty" jsonschema:"Opaque cursor from the previous response"`
 	Limit  int    `json:"limit,omitempty" jsonschema:"Page size (default 20, maximum 100)"`
 }
-type List struct {
+type ListFields struct {
 	Page
 	MailboxID string `json:"mailbox_id,omitempty"`
 	Snippet   *int   `json:"snippet_length,omitempty" jsonschema:"Up to 500 characters. Set to 0 to omit."`
 }
+type List struct {
+	ListFields
+	Since  string `json:"since,omitempty" jsonschema:"Inclusive received time (RFC3339 or YYYY-MM-DD in UTC)"`
+	Before string `json:"before,omitempty" jsonschema:"Exclusive received time (RFC3339 or YYYY-MM-DD in UTC)"`
+	Order  string `json:"order,omitempty" jsonschema:"Received time order: desc (default) or asc"`
+}
 type Search struct {
-	List
-	Query         string `json:"query,omitempty" jsonschema:"Case insensitive substring in a visible field"`
-	From          string `json:"from,omitempty"`
-	To            string `json:"to,omitempty"`
-	CC            string `json:"cc,omitempty"`
-	Domain        string `json:"from_domain,omitempty"`
-	Folder        string `json:"folder,omitempty"`
-	Label         string `json:"label,omitempty"`
-	Attachment    *bool  `json:"has_attachment,omitempty"`
-	Since         string `json:"since,omitempty" jsonschema:"Inclusive received time (RFC3339)"`
-	Before        string `json:"before,omitempty" jsonschema:"Exclusive received time (RFC3339)"`
-	since, before time.Time
+	ListFields
+	Query      string `json:"query,omitempty" jsonschema:"Case insensitive substring in a visible field"`
+	From       string `json:"from,omitempty"`
+	To         string `json:"to,omitempty"`
+	CC         string `json:"cc,omitempty"`
+	Domain     string `json:"from_domain,omitempty"`
+	Folder     string `json:"folder,omitempty"`
+	Label      string `json:"label,omitempty"`
+	Attachment *bool  `json:"has_attachment,omitempty"`
+	Since      string `json:"since,omitempty" jsonschema:"Inclusive received time (RFC3339)"`
+	Before     string `json:"before,omitempty" jsonschema:"Exclusive received time (RFC3339)"`
+}
+
+// Keep list-only options out of the search tool schema.
+type listing struct {
+	Search
+	Order         string `json:"order,omitempty"`
+	since, before *int64
 }
 
 func (p *Page) validate() error {
@@ -44,7 +56,31 @@ func (p *Page) validate() error {
 	}
 	return nil
 }
-func (q *Search) validate() error {
+
+// The database stores whole seconds. Rounding upwards implements both
+// inclusive lower and exclusive upper bounds for fractional timestamps.
+func receivedBound(value string, allowDate bool) (int64, error) {
+	t, err := time.Parse(time.RFC3339, value)
+	if err != nil && allowDate {
+		t, err = time.Parse(time.DateOnly, value)
+	}
+	if err != nil {
+		return 0, invalid
+	}
+	if t.Nanosecond() != 0 {
+		return t.Unix() + 1, nil
+	}
+	return t.Unix(), nil
+}
+
+func (q *listing) validate(kind string) error {
+	// Store the default order as omitted, including in pre-ordering cursors.
+	if q.Order == "desc" {
+		q.Order = ""
+	}
+	if q.Order != "" && q.Order != "asc" {
+		return invalid
+	}
 	if q.Snippet == nil {
 		n := 200
 		q.Snippet = &n
@@ -52,18 +88,19 @@ func (q *Search) validate() error {
 	if *q.Snippet < 0 || *q.Snippet > 500 {
 		return invalid
 	}
-	var err error
 	if q.Since != "" {
-		q.since, err = time.Parse(time.RFC3339, q.Since)
+		bound, err := receivedBound(q.Since, kind == "list")
 		if err != nil {
-			return invalid
+			return err
 		}
+		q.since = &bound
 	}
 	if q.Before != "" {
-		q.before, err = time.Parse(time.RFC3339, q.Before)
+		bound, err := receivedBound(q.Before, kind == "list")
 		if err != nil {
-			return invalid
+			return err
 		}
+		q.before = &bound
 	}
 	return q.Page.validate()
 }
@@ -80,10 +117,6 @@ func (q Search) matches(m model.Message, b model.Mailbox, a Action) bool {
 		return false
 	}
 	if q.MailboxID != "" && (!a.shows("mailbox") || b.ID != q.MailboxID) {
-		return false
-	}
-	t := time.Unix(m.ReceivedAt, 0)
-	if q.Since != "" && t.Before(q.since) || q.Before != "" && !t.Before(q.before) {
 		return false
 	}
 	if q.From != "" && (!a.shows("from") || !strings.EqualFold(address(m.From), q.From)) {
@@ -153,9 +186,15 @@ func (s *Service) message(id, role string) (model.Message, model.Mailbox, string
 	return m, b, generation, e
 }
 
+type messageFilter struct {
+	query, mailboxID string
+	changes          *revision
+	page             *position
+}
+
 // FTS only selects candidates. The caller rechecks the keyword against
 // individually visible fields before counting any result towards a page.
-func (s *Service) scan(ctx context.Context, p *principal, q, mailboxID string, visit func(model.Message, model.Mailbox, string) bool) error {
+func (s *Service) scan(ctx context.Context, p *principal, filter messageFilter, visit func(model.Message, model.Mailbox, string) bool) error {
 	sql := `SELECT m.data,b.id,b.address,b.status,b.scope,b.start_utc,b.complete,b.last_success,b.last_error,b.interval,hex(v.generation)
  FROM messages m JOIN mailboxes b ON b.id=m.mailbox_id LEFT JOIN visibility v ON v.message_id=m.id AND v.role_id=? WHERE 1`
 	role := ""
@@ -169,15 +208,52 @@ func (s *Service) scan(ctx context.Context, p *principal, q, mailboxID string, v
 		sql += " AND b.status IN ('active','paused') AND (v.version IS NOT ? OR v.action IS NOT 'deny')"
 		args = append(args, p.version)
 	}
-	if mailboxID != "" {
+	if filter.mailboxID != "" {
 		sql += " AND m.mailbox_id=?"
-		args = append(args, mailboxID)
+		args = append(args, filter.mailboxID)
 	}
+	order := " ORDER BY m.received_at DESC,m.id DESC"
+	if page := filter.page; page != nil {
+		q := page.Query
+		if q.since != nil {
+			sql += " AND m.received_at>=?"
+			args = append(args, *q.since)
+		}
+		if q.before != nil {
+			sql += " AND m.received_at<?"
+			args = append(args, *q.before)
+		}
+		op := "<"
+		if q.Order == "asc" {
+			order = " ORDER BY m.received_at ASC,m.id ASC"
+			op = ">"
+		}
+		if page.ID != "" {
+			sql += " AND (m.received_at,m.id)" + op + "(?,?)"
+			args = append(args, page.Received, page.ID)
+		}
+	}
+	if r := filter.changes; r != nil {
+		switch {
+		case r.AfterSeq == nil:
+			sql += " AND m.received_at>=?"
+			args = append(args, r.Since)
+		case r.Stream == "":
+			// Inserts racing the initial scan belong to the next delta.
+			sql += " AND m.id NOT IN (SELECT message FROM message_arrivals WHERE seq>?)"
+			args = append(args, *r.AfterSeq)
+		default:
+			sql += ` AND m.id IN (SELECT message FROM stream_initial WHERE stream=?
+			 UNION ALL SELECT message FROM message_arrivals WHERE seq>?)`
+			args = append(args, r.Stream, *r.AfterSeq)
+		}
+	}
+	q := strings.ToLower(filter.query)
 	if utf8.RuneCountInString(q) >= 3 && !strings.ContainsRune(q, 0) {
 		sql += " AND m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)"
 		args = append(args, `"`+strings.ReplaceAll(q, `"`, `""`)+`"`)
 	}
-	rows, e := s.db.QueryContext(ctx, sql+" ORDER BY m.received_at DESC,m.id DESC", args...)
+	rows, e := s.db.QueryContext(ctx, sql+order, args...)
 	if e != nil {
 		return e
 	}
@@ -214,12 +290,25 @@ func (s *Service) boxes(ctx context.Context, p principal) (object, error) {
 		return nil, err
 	}
 	list := []object{}
-	seen := map[string]bool{}
-	e := s.scan(ctx, &p, "", "", func(m model.Message, b model.Mailbox, gen string) bool {
-		if !seen[b.ID] && active(m, b) && p.role.decide(m, b, nil).shows("mailbox") {
+	type summary struct {
+		status object
+		count  int
+	}
+	byMailbox := map[string]*summary{}
+	e := s.scan(ctx, &p, messageFilter{}, func(m model.Message, b model.Mailbox, gen string) bool {
+		// A visible timestamp without a disclosed mailbox must not contribute
+		// to either aggregate, even if other messages disclose this mailbox.
+		if active(m, b) && p.role.decide(m, b, nil).shows("mailbox") {
 			p.reads[m.ID] = gen
-			seen[b.ID] = true
-			list = append(list, status(b))
+			box := byMailbox[b.ID]
+			if box == nil {
+				box = &summary{status: status(b)}
+				byMailbox[b.ID] = box
+				box.status["latest_received_at"] = date(m.ReceivedAt)
+				list = append(list, box.status)
+			}
+			box.count++
+			box.status["visible_count"] = box.count
 		}
 		return true
 	})

@@ -1,6 +1,6 @@
 # 首版实施与验收进度
 
-按 [实施计划第九节](plan.md#九实施顺序与验收) 核对。六阶段均已有实现。13/13 项已有离线验收覆盖。真实服务商账号尚未验证，Microsoft 公共应用注册尚未完成。后端在 `server/` 下通过了 `go vet ./...` 和 `go test -race -count=1 ./...`。调度与分页修改已回归。新增授权与增量测试见 [acceptance_test.go](../server/internal/access/acceptance_test.go)。
+按 [设计文档的验收边界](design.md#九验收边界) 核对。六阶段均已有实现。13/13 项已有离线验收覆盖。真实服务商账号尚未验证，Microsoft 公共应用注册尚未完成。后端在 `server/` 下通过了 `go vet ./...` 和 `go test -race -count=1 ./...`。调度与分页修改已回归。新增授权与增量测试见 [acceptance_test.go](../server/internal/access/acceptance_test.go)。
 
 ## 后续阶段 · MCP OAuth
 
@@ -38,7 +38,7 @@
 | 规则边界 | 已验证 | TestOrderAddressAndQuotes、TestUncertainty、TestResetOverrides、TestInFlightRevocation 覆盖顺序、引用、正则、不确定解析、恢复继承与在途撤权。TestRuleTruthTableAndIndependentMailboxRules 验证多条件 AND、OR 真值组合与独立规则完整替代 | — |
 | 字段隔离 | 已验证 | TestMCP、TestChanges 覆盖仅时间可见、隐藏字段搜索与筛选、详情、附件及增量。TestHiddenFieldsLeaveCountsSnippetsAndPageBoundariesUnchanged 验证隐藏字段变化前后对照统计、摘要及分页边界 | — |
 | 正文与游标 | 已验证 | TestMCP、TestCursorExpiryAndPausedAccess、TestTokenIsolation 覆盖中英文检索、Markdown、HTML、纯文本回退、Unicode 分段、附件偏移、跨 Token 和换角色失效 | — |
-| 增量权限 | 已验证 | TestChanges、TestHistoryBranches、TestCursorExpiryAndPausedAccess 覆盖快照期间新增、字段减少、隐藏变更静默、移除、分支游标及过期。TestChangesRetentionAndClientRemovalSets 验证 60 天滚动清理后仍有效的游标与不同客户端移除集合 | — |
+| 增量权限 | 已验证 | [初始化测试](../server/internal/access/changes_test.go)覆盖起点互斥、时区、空快照、数量限制、旧邮件跳过及分支恢复。TestChanges、TestHistoryBranches、TestCursorExpiryAndPausedAccess 覆盖快照期间新增、字段减少、隐藏变更静默、移除、分支游标及过期。TestChangesRetentionAndClientRemovalSets 验证 60 天滚动清理后仍有效的游标与不同客户端移除集合 | — |
 | 部署与运维 | 已验证 | TestConfig、TestOpenDB、TestAdministration 覆盖缺失密码、错误主密钥、重启后旧会话失效及 CSRF。TestDotEnvPrecedence 验证环境变量优先级。单文件和容器实测见下文。TestJSONStdoutOmitsMCPSecrets 检查 JSON 标准输出、请求成功与失败记录及敏感测试值脱敏 | — |
 
 最新追加的模拟用例覆盖 Gmail IMAP 多标签与移出收件箱、UIDVALIDITY 变化后重抓同一 UID、恢复身份不匹配时保留数据并阻止同步、网络中断保留已缓存附件。上述用例已在最终一轮静态检查与竞态测试中通过。

@@ -36,20 +36,28 @@ func (s *Service) load(ctx context.Context, p principal, kind, id string, v any)
 }
 
 type position struct {
-	Query    Search
+	Query    listing
 	Received int64
 	ID       string
 }
 
-func (s *Service) list(ctx context.Context, p principal, q Search, kind string) (object, error) {
+func (s *Service) list(ctx context.Context, p principal, q listing, kind string) (object, error) {
 	var pos position
 	if q.Cursor != "" {
 		if e := s.load(ctx, p, kind, q.Cursor, &pos); e != nil {
 			return nil, e
 		}
 		q.Cursor = ""
-		if q != (Search{}) {
-			if e := q.validate(); e != nil {
+		onlyPage := listing{}
+		if kind == "list" {
+			if q.Limit != 0 {
+				pos.Query.Limit = q.Limit
+			}
+			q.Limit = pos.Query.Limit
+			onlyPage.Limit = q.Limit
+		}
+		if q != onlyPage {
+			if e := q.validate(kind); e != nil {
 				return nil, e
 			}
 			a, _ := json.Marshal(q)
@@ -60,7 +68,7 @@ func (s *Service) list(ctx context.Context, p principal, q Search, kind string) 
 		}
 		q = pos.Query
 	}
-	if e := q.validate(); e != nil {
+	if e := q.validate(kind); e != nil {
 		return nil, e
 	}
 	if q.MailboxID != "" {
@@ -68,7 +76,7 @@ func (s *Service) list(ctx context.Context, p principal, q Search, kind string) 
 		// the role includes the entire account for time-only access.
 		visible := false
 		if p.role.includes(q.MailboxID) {
-			e := s.scan(ctx, &p, "", q.MailboxID, func(m model.Message, b model.Mailbox, gen string) bool {
+			e := s.scan(ctx, &p, messageFilter{mailboxID: q.MailboxID}, func(m model.Message, b model.Mailbox, gen string) bool {
 				visible = active(m, b) && p.role.decide(m, b, nil).shows("mailbox")
 				return !visible
 			})
@@ -88,8 +96,10 @@ func (s *Service) list(ctx context.Context, p principal, q Search, kind string) 
 	seen := map[string]bool{}
 	more := false
 	next := position{Query: q}
-	e := s.scan(ctx, &p, q.Query, q.MailboxID, func(m model.Message, b model.Mailbox, gen string) bool {
-		if !active(m, b) || pos.ID != "" && (m.ReceivedAt > pos.Received || m.ReceivedAt == pos.Received && m.ID >= pos.ID) {
+	pos.Query = q
+	filter := messageFilter{query: q.Query, mailboxID: q.MailboxID, page: &pos}
+	e := s.scan(ctx, &p, filter, func(m model.Message, b model.Mailbox, gen string) bool {
+		if !active(m, b) {
 			return true
 		}
 		a := p.role.decide(m, b, nil)
@@ -129,8 +139,37 @@ func fingerprint(v object, m model.Message, a Action) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func (s *Service) changes(ctx context.Context, p principal, q Page) (object, error) {
-	if e := q.validate(); e != nil {
+type Changes struct {
+	Page
+	Since        *string `json:"since,omitempty" jsonschema:"Start at this inclusive received time (RFC3339 or YYYY-MM-DD in UTC). Use 1970-01-01 for all mail."`
+	InitialLimit *int    `json:"initial_limit,omitempty" jsonschema:"Select the newest N visible messages across all snapshot pages. Use 0 to skip existing mail."`
+}
+
+func (q *Changes) validate() (int64, error) {
+	if err := q.Page.validate(); err != nil {
+		return 0, err
+	}
+	if q.Cursor != "" {
+		if q.Since != nil || q.InitialLimit != nil {
+			return 0, invalid
+		}
+		return 0, nil
+	}
+	if q.InitialLimit != nil {
+		if *q.InitialLimit < 0 || q.Since != nil {
+			return 0, invalid
+		}
+		return 0, nil
+	}
+	if q.Since == nil {
+		return 0, invalid
+	}
+	return receivedBound(*q.Since, true)
+}
+
+func (s *Service) changes(ctx context.Context, p principal, q Changes) (object, error) {
+	since, e := q.validate()
+	if e != nil {
 		return nil, e
 	}
 	state, e := s.resume(ctx, p, q.Cursor)
@@ -141,13 +180,23 @@ func (s *Service) changes(ctx context.Context, p principal, q Page) (object, err
 		return nil, e
 	}
 	initial := q.Cursor == ""
+	if initial {
+		state.Since = since
+		if q.InitialLimit != nil {
+			var seq int64
+			if e := s.db.QueryRowContext(ctx, "SELECT coalesce(max(seq),0) FROM message_arrivals").Scan(&seq); e != nil {
+				return nil, e
+			}
+			state.AfterSeq = &seq
+		}
+	}
 	snapshot := initial || state.pending > 0
 
 	seen := map[string]bool{}
 	updates := []object{}
 	removed := []string{}
 	more := false
-	e = s.scan(ctx, &p, "", "", func(m model.Message, b model.Mailbox, gen string) bool {
+	visit := func(m model.Message, b model.Mailbox, gen string) bool {
 		old, exists := state.members[m.ID]
 		if !active(m, b) || snapshot && !initial && (!exists || old != "") {
 			return true
@@ -157,12 +206,13 @@ func (s *Service) changes(ctx context.Context, p principal, q Page) (object, err
 			return true
 		}
 		seen[m.ID] = true
+		keepScanning := q.InitialLimit == nil || len(seen) < *q.InitialLimit
 		if snapshot && len(updates) == q.Limit {
 			more = true
 			if initial {
 				state.updates[m.ID] = ""
 			}
-			return true
+			return keepScanning
 		}
 		v := a.project(m, b, 200)
 		fp := fingerprint(v, m, a)
@@ -176,10 +226,12 @@ func (s *Service) changes(ctx context.Context, p principal, q Page) (object, err
 		p.reads[m.ID] = gen
 		updates = append(updates, v)
 		state.updates[m.ID] = fp
-		return true
-	})
-	if e != nil {
-		return nil, e
+		return keepScanning
+	}
+	if q.InitialLimit == nil || *q.InitialLimit > 0 {
+		if e := s.scan(ctx, &p, messageFilter{changes: &state.revision}, visit); e != nil {
+			return nil, e
+		}
 	}
 	if snapshot && !initial {
 		for id, fp := range state.members {

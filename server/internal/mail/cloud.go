@@ -170,27 +170,7 @@ func normalize(m *model.Message) {
 			m.ParseError = true
 			return
 		}
-		var out strings.Builder
-		var walk func(*html.Node)
-		walk = func(n *html.Node) {
-			if n.Type == html.TextNode {
-				out.WriteString(n.Data)
-				return
-			}
-			if n.Type == html.ElementNode {
-				switch n.Data {
-				case "script", "style", "head":
-					return
-				case "br", "div", "p", "li", "blockquote", "tr", "td":
-					out.WriteByte('\n')
-				}
-			}
-			for c := n.FirstChild; c != nil; c = c.NextSibling {
-				walk(c)
-			}
-		}
-		walk(doc)
-		m.Text = strings.TrimSpace(out.String())
+		m.Text = model.HTMLText(doc)
 	}
 	m.Text = strings.ReplaceAll(m.Text, "\r\n", "\n")
 }

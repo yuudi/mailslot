@@ -49,6 +49,13 @@ type Message struct {
 	Attachments []Attachment `json:"attachments"`
 	ParseError  bool         `json:"parse_error"`
 }
+
+var (
+	ErrAttachmentUnavailable = errors.New("attachment unavailable")
+	ErrAttachmentTemporary   = errors.New("attachment temporarily unavailable")
+	ErrAttachmentOffset      = errors.New("attachment offset exceeds size")
+)
+
 type Attachment struct {
 	ID        string `json:"id"`
 	RemoteID  string `json:"remote_id"`

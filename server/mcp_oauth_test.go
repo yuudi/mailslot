@@ -453,7 +453,7 @@ func TestMCPOAuthGrantAndCursors(t *testing.T) {
 	}
 	f.admin("PUT", "/api/tokens/"+id, `{"role_id":"default"}`, 404)
 	f.admin("DELETE", "/api/tokens/"+id, "", 404)
-	const changes = `{"name":"get_email_changes","arguments":{}}`
+	const changes = `{"name":"get_email_changes","arguments":{"since":"1970-01-01"}}`
 	page := f.mcp(tok.Access, "tools/call", changes, 200)
 	var result struct {
 		Result struct {

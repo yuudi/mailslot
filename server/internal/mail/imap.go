@@ -411,6 +411,9 @@ func (p *imapProvider) Download(ctx context.Context, id, key string, w io.Writer
 			}
 		}
 	}
+	if err := cmd.Close(); err != nil {
+		return err
+	}
 	return errScan
 }
 

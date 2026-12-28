@@ -47,4 +47,4 @@ npm run dev
 
 在仓库根目录运行 `make release`，将 Linux AMD64 和 ARM64 的压缩包及 `SHA256SUMS` 写入 `build/`。使用 `make docker` 可以构建本地 `mailslot:local` 镜像。准备好 `.env` 后，运行 `MAILSLOT_IMAGE=mailslot:local docker compose up -d --pull never` 启动该镜像。内置 Microsoft 应用和复用预编译产物的配置见[部署文档](deployment.md)。
 
-项目设计和验收记录见[实施计划](plan.md)与[验收进度](progress.md)。
+项目设计和验收记录见[系统设计](design.md)与[验收进度](progress.md)。

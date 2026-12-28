@@ -203,7 +203,7 @@ func (s *Service) saveError(b model.Mailbox, msg string) {
 		slog.Warn("could not save mailbox error", "mailbox_id", b.ID, "status", msg)
 	}
 }
-func (s *Service) provider(ctx context.Context, b model.Mailbox) (MailProvider, error) {
+func (s *Service) providerSecret(b model.Mailbox) ([]byte, error) {
 	var enc []byte
 	if err := s.db.QueryRow("SELECT secret FROM mailboxes WHERE id=? AND version=? AND status!='archived'", b.ID, b.Version).Scan(&enc); err != nil {
 		return nil, err
@@ -211,7 +211,10 @@ func (s *Service) provider(ctx context.Context, b model.Mailbox) (MailProvider, 
 	if len(enc) == 0 {
 		return nil, errPending
 	}
-	secret, err := s.vault.Open(enc)
+	return s.vault.Open(enc)
+}
+func (s *Service) provider(ctx context.Context, b model.Mailbox) (MailProvider, error) {
+	secret, err := s.providerSecret(b)
 	if err != nil {
 		return nil, err
 	}
