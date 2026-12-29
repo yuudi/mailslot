@@ -4,14 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
 	"net/mail"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	mailsync "github.com/yuudi/mailslot/server/internal/mail"
 	"github.com/yuudi/mailslot/server/internal/model"
 )
 
@@ -20,7 +24,7 @@ type mailboxAPI struct {
 	vault  model.Vault
 	syncer interface {
 		Changed(string)
-		Attachment(context.Context, model.Message, model.Attachment) ([]byte, error)
+		OpenAttachment(context.Context, model.Message, model.Attachment) (*os.File, int64, error)
 		Test(context.Context, model.Mailbox, string) error
 		Refresh(context.Context, []string, bool)
 	}
@@ -175,9 +179,9 @@ func (a mailboxAPI) update(w http.ResponseWriter, b model.Mailbox, d draft, secr
 		return false
 	}
 	defer tx.Rollback()
-	changed := b.Scope != d.Scope || b.StartUTC != d.StartUTC
+	rescan := b.Scope != d.Scope || b.StartUTC != d.StartUTC || secret != nil
 	res, e := tx.Exec(`UPDATE mailboxes SET start_date=?,start_utc=?,scope=?,interval=?,cooldown=?,secret=coalesce(?,secret),
- version=version+1,complete=CASE WHEN ? THEN 0 ELSE complete END WHERE id=? AND version=?`, d.StartDate, d.StartUTC, d.Scope, d.Interval, d.Cooldown, secret, changed || secret != nil, b.ID, b.Version)
+ version=version+1,complete=CASE WHEN ? THEN 0 ELSE complete END WHERE id=? AND version=?`, d.StartDate, d.StartUTC, d.Scope, d.Interval, d.Cooldown, secret, rescan, b.ID, b.Version)
 	if e != nil {
 		fail(w, 500, "storage_error")
 		return false
@@ -198,6 +202,12 @@ func (a mailboxAPI) update(w http.ResponseWriter, b model.Mailbox, d draft, secr
 			return false
 		}
 		if _, e = tx.Exec("DELETE"+outside, args...); e != nil {
+			fail(w, 500, "storage_error")
+			return false
+		}
+	}
+	if !rescan {
+		if e = mailsync.CarryProgress(tx, b); e != nil {
 			fail(w, 500, "storage_error")
 			return false
 		}
@@ -305,6 +315,9 @@ func (a mailboxAPI) action(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if e == nil && (status == "paused" || status == "active") {
+		e = mailsync.CarryProgress(tx, b)
+	}
 	if e == nil && opts.Reset {
 		e = a.ruleSets.ResetOverrides(tx, id)
 	}
@@ -330,15 +343,19 @@ func (a mailboxAPI) download(w http.ResponseWriter, r *http.Request) {
 			if att.ID != r.PathValue("attachment") {
 				continue
 			}
-			blob, e := a.syncer.Attachment(r.Context(), msg, att)
+			f, size, e := a.syncer.OpenAttachment(r.Context(), msg, att)
 			if e != nil {
 				break
 			}
+			defer f.Close()
 			name := filepath.Base(strings.ReplaceAll(att.Name, "\\", "/"))
 			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 			w.Header().Set("Content-Type", "application/octet-stream")
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
-			w.Write(blob)
+			w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+			if r.Method != http.MethodHead {
+				io.CopyN(w, f, size)
+			}
 			return
 		}
 	}

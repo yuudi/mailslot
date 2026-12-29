@@ -3,8 +3,10 @@ package mail
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"mime"
 	"net/url"
 	"slices"
@@ -127,7 +129,7 @@ func (p *cloud) gmailRead(ctx context.Context, st *scan, id string) error {
 		return e
 	}
 	h := src.Payload.header()
-	m := model.Message{RemoteID: id, ReceivedAt: received / 1000}
+	m := model.Message{RemoteID: id, ReceivedAt: received / 1000, GmailLabelIDs: src.LabelIDs}
 	m.Subject, e = h.Subject()
 	m.ParseError = e != nil
 	if sent, e := h.Date(); e == nil && !sent.IsZero() {
@@ -150,11 +152,9 @@ func (p *cloud) gmailRead(ctx context.Context, st *scan, id string) error {
 		}
 	}
 	for _, label := range src.LabelIDs {
-		name := p.names[label]
-		if name == "" {
-			name = label
+		if name := p.names[label]; name != "" {
+			m.Labels = append(m.Labels, name)
 		}
-		m.Labels = append(m.Labels, name)
 		if label == "INBOX" || label == "SENT" {
 			m.Folders = append(m.Folders, label)
 		}
@@ -164,14 +164,81 @@ func (p *cloud) gmailRead(ctx context.Context, st *scan, id string) error {
 	}
 	return st.emit(m)
 }
+
+type gmailCheckpoint struct {
+	HistoryID string            `json:"history_id"`
+	Labels    map[string]string `json:"labels"`
+}
+
 func (p *cloud) gmailSync(ctx context.Context, st *scan) (string, error) {
-	if st.checkpoint != "" {
-		cp, e := p.history(ctx, st)
-		if !errors.Is(e, statusError(404)) {
-			return cp, e
-		}
-		clear(st.seen)
+	var cp gmailCheckpoint
+	if json.Unmarshal([]byte(st.checkpoint), &cp) != nil || cp.Labels == nil {
+		cp = gmailCheckpoint{}
 	}
+	if !maps.Equal(cp.Labels, p.names) {
+		cp.Labels = p.names
+		if err := st.relabel(cp); err != nil {
+			return "", err
+		}
+	}
+	var err error
+	if cp.HistoryID != "" {
+		cp.HistoryID, err = p.history(ctx, st, cp.HistoryID)
+		if errors.Is(err, statusError(404)) {
+			clear(st.seen)
+			cp.HistoryID, err = p.gmailFullSync(ctx, st)
+		}
+	} else {
+		cp.HistoryID, err = p.gmailFullSync(ctx, st)
+	}
+	if err != nil {
+		return "", err
+	}
+	return encode(cp), nil
+}
+
+// Gmail can rename or delete labels without a message history event. Commit
+// the catalog and local names together before publishing mail under new names.
+// A failed or resumed scan still starts from the last completed History ID.
+func (s *Service) reconcileGmailLabels(ctx context.Context, b model.Mailbox, cp gmailCheckpoint) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO mail_progress
+		SELECT id,version,? FROM mailboxes WHERE id=? AND version=? AND status IN ('active','paused','restoring')`, encode(cp), b.ID, b.Version)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return model.ErrStale
+	}
+	// The regular message triggers notify access rules and search.
+	_, err = tx.ExecContext(ctx, `
+		WITH catalog AS MATERIALIZED (SELECT key, value FROM json_each(?)),
+		updated AS MATERIALIZED (
+			SELECT m.id, COALESCE(NULLIF((
+				SELECT json_group_array(catalog.value ORDER BY labels.key)
+				FROM json_each(m.data, '$.gmail_label_ids') labels
+				JOIN catalog ON catalog.key = labels.value
+				WHERE catalog.value != ''
+			), '[]'), 'null') AS labels
+			FROM messages m
+			WHERE m.mailbox_id = ? AND m.data->'$.gmail_label_ids' IS NOT NULL
+		)
+		UPDATE messages
+		SET data = json_set(data, '$.labels', json(updated.labels))
+		FROM updated
+		WHERE messages.id = updated.id AND messages.data->'$.labels' != updated.labels
+	`, encode(cp.Labels), b.ID)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (p *cloud) gmailFullSync(ctx context.Context, st *scan) (string, error) {
 	if p.profile == "" {
 		return "", errScan
 	}
@@ -215,15 +282,30 @@ func (p *cloud) gmailSync(ctx context.Context, st *scan) (string, error) {
 		q.Set("pageToken", page.NextPageToken)
 	}
 }
-func (p *cloud) history(ctx context.Context, st *scan) (string, error) {
+func (p *cloud) history(ctx context.Context, st *scan, checkpoint string) (string, error) {
 	for id := range st.known {
 		st.seen[id] = true
 	}
-	q := url.Values{"startHistoryId": {st.checkpoint}}
+	q := url.Values{"startHistoryId": {checkpoint}}
 	touched := map[string]bool{}
+	read := func(id string) error {
+		if id == "" {
+			return errScan
+		}
+		if touched[id] {
+			return nil
+		}
+		touched[id] = true
+		return p.gmailRead(ctx, st, id)
+	}
+	type messageRef struct{ ID string }
+	type historyChange struct{ Message messageRef }
 	for {
 		var page struct {
-			History                  []struct{ Messages []struct{ ID string } }
+			History []struct {
+				Messages                                                   []messageRef
+				MessagesAdded, MessagesDeleted, LabelsAdded, LabelsRemoved []historyChange
+			}
 			HistoryID, NextPageToken string
 		}
 		if e := p.get(ctx, gmail+"history?"+q.Encode(), &page); e != nil {
@@ -231,11 +313,15 @@ func (p *cloud) history(ctx context.Context, st *scan) (string, error) {
 		}
 		for _, h := range page.History {
 			for _, m := range h.Messages {
-				if !touched[m.ID] {
-					if e := p.gmailRead(ctx, st, m.ID); e != nil {
-						return "", e
+				if err := read(m.ID); err != nil {
+					return "", err
+				}
+			}
+			for _, changes := range [][]historyChange{h.MessagesAdded, h.MessagesDeleted, h.LabelsAdded, h.LabelsRemoved} {
+				for _, change := range changes {
+					if err := read(change.Message.ID); err != nil {
+						return "", err
 					}
-					touched[m.ID] = true
 				}
 			}
 		}

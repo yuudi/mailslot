@@ -229,6 +229,78 @@ func TestPreviewUnsavedRuleSet(t *testing.T) {
 	}
 }
 
+func TestPreviewMailboxVisibility(t *testing.T) {
+	x := setup(t)
+	m := x.put(model.Message{RemoteID: "preview", ReceivedAt: 10, Subject: "receipt", Text: "local body"})
+	rules := RuleSet{Name: "Default", All: true, Global: RuleGroup{Rules: []Rule{{
+		Name: "Receipts", Enabled: true, Mode: "and", Action: Action{Kind: "allow"},
+		Conditions: []Condition{{Field: "subject", Op: "exact", Value: m.Subject}},
+	}}}}
+	x.api("PUT", "/api/rule-sets/default", rules)
+	for _, tc := range []struct {
+		status, scope, blocked string
+	}{
+		{"archived", "all", "archived"},
+		{"restoring", "all", "restoring"},
+		{"pending", "all", "pending"},
+		{"active", "inbox", "out_of_scope"},
+		{"paused", "all", ""},
+		{"active", "all", ""},
+	} {
+		t.Run(tc.status+"_"+tc.scope, func(t *testing.T) {
+			if _, err := x.s.db.Exec("UPDATE mailboxes SET status=?,scope=? WHERE id=?", tc.status, tc.scope, x.b.ID); err != nil {
+				t.Fatal(err)
+			}
+			decision, count := "deny", float64(0)
+			if tc.blocked == "" {
+				decision, count = "allow", 1
+			}
+			list := x.api("GET", "/api/messages", nil).(object)
+			if list["visible"] != count || list["items"].([]any)[0].(object)["decision"] != decision {
+				t.Fatal(list)
+			}
+			for _, detail := range []object{
+				x.api("GET", "/api/messages/"+m.ID, nil).(object),
+				x.api("POST", "/api/preview", object{"id": m.ID, "rule_set": rules}).(object),
+			} {
+				if detail["message"].(object)["text"] != m.Text || detail["trace"].([]any)[0].(object)["result"] != "match" ||
+					detail["decision"] != decision || detail["blocked_by"] != tc.blocked || (detail["visible"] == nil) != (count == 0) {
+					t.Fatal(detail)
+				}
+			}
+		})
+	}
+}
+
+func TestCursorReadErrorPreservesClientState(t *testing.T) {
+	x := setup(t)
+	x.set(Action{Kind: "allow"})
+	x.put(model.Message{RemoteID: "a"})
+	x.put(model.Message{RemoteID: "b"})
+	cursors := map[string]object{}
+	for _, tool := range []string{"list_emails", "search_emails", "get_email_changes"} {
+		args := object{"limit": 1}
+		if tool == "get_email_changes" {
+			args["since"] = "1970-01-01"
+		}
+		cursors[tool] = object{"cursor": x.call(tool, args)["next_cursor"]}
+	}
+	// Simulate a storage failure without breaking authentication or losing cursors.
+	if _, err := x.s.db.Exec("ALTER TABLE cursors RENAME TO offline"); err != nil {
+		t.Fatal(err)
+	}
+	for tool, args := range cursors {
+		x.fail(tool, args, "internal_error")
+	}
+	if _, err := x.s.db.Exec("ALTER TABLE offline RENAME TO cursors"); err != nil {
+		t.Fatal(err)
+	}
+	for tool, args := range cursors {
+		x.call(tool, args)
+		x.fail(tool, object{"cursor": "missing"}, "cursor_expired")
+	}
+}
+
 func TestMCP(t *testing.T) {
 	x := setup(t)
 	m := x.put(model.Message{RemoteID: "one", Subject: "secret subject", Text: "中文邮件 abc", HTML: "<p>你好世界</p>", ReceivedAt: 23, Attachments: []model.Attachment{{Name: "abc", RemoteID: "ref"}}})

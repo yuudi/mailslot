@@ -252,6 +252,7 @@ type scan struct {
 	known, seen map[string]bool
 	publish     func(model.Message) error
 	load        func(string) (model.Message, error)
+	relabel     func(gmailCheckpoint) error
 }
 
 func (st *scan) emit(m model.Message) error {
@@ -294,6 +295,9 @@ func (s *Service) syncBox(ctx context.Context, b model.Mailbox) (err error) {
 			return m, e
 		}
 		return m, json.Unmarshal(raw, &m)
+	}
+	st.relabel = func(cp gmailCheckpoint) error {
+		return s.reconcileGmailLabels(ctx, b, cp)
 	}
 	err = s.db.QueryRow("SELECT checkpoint FROM mail_progress WHERE mailbox=? AND version=?", b.ID, b.Version).Scan(&st.checkpoint)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -430,4 +434,15 @@ func (st *scan) loadProgress(db *sql.DB) error {
 		return e
 	}
 	return nil
+}
+
+// CarryProgress transfers the previous generation's scan state after a mailbox
+// update that preserves the account and scan scope. Run it in the same
+// transaction as the version increment so stale jobs cannot write afterward.
+func CarryProgress(tx *sql.Tx, b model.Mailbox) error {
+	if _, err := tx.Exec("UPDATE mail_progress SET version=version+1 WHERE mailbox=? AND version=?", b.ID, b.Version); err != nil {
+		return err
+	}
+	_, err := tx.Exec("UPDATE mail_resume SET version=version+1 WHERE mailbox=? AND version=?", b.ID, b.Version)
+	return err
 }

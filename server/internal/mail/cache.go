@@ -32,17 +32,25 @@ func (b *bounded) Write(p []byte) (int, error) {
 	b.remaining -= int64(n)
 	return n, e
 }
-func (s *Service) Attachment(ctx context.Context, m model.Message, a model.Attachment) ([]byte, error) {
-	data, _, err := s.attachment(ctx, m, a, attachmentRead{full: true})
-	return data, err
-}
 
 // AttachmentRange reads up to limit bytes and reports the actual decoded file size.
 func (s *Service) AttachmentRange(ctx context.Context, m model.Message, a model.Attachment, offset, limit int) ([]byte, int64, error) {
 	if offset < 0 || limit < 0 {
 		return nil, 0, model.ErrAttachmentOffset
 	}
-	return s.attachment(ctx, m, a, attachmentRead{offset: int64(offset), limit: int64(limit)})
+	f, size, err := s.OpenAttachment(ctx, m, a)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer f.Close()
+	start := int64(offset)
+	if start > size {
+		return nil, size, model.ErrAttachmentOffset
+	}
+	length := min(size-start, int64(limit))
+	data := make([]byte, length)
+	_, err = io.ReadFull(io.NewSectionReader(f, start, length), data)
+	return data, size, err
 }
 
 // AttachmentStatus checks whether the attachment is cached or locally eligible for a download.
@@ -57,7 +65,7 @@ func (s *Service) AttachmentStatus(ctx context.Context, m model.Message, a model
 	s.cacheMu.Lock()
 	size, cached := s.cachedAttachmentSize(m, a, cfg.MaxAttachment)
 	if cached {
-		info, err := os.Stat(s.attachmentPath(a))
+		info, err := os.Lstat(s.attachmentPath(a))
 		cached = err == nil && info.Mode().IsRegular() && info.Size() == size
 	}
 	s.cacheMu.Unlock()
@@ -69,24 +77,6 @@ func (s *Service) AttachmentStatus(ctx context.Context, m model.Message, a model
 	}
 	_, err = s.attachmentSecret(b)
 	return err
-}
-
-type attachmentRead struct {
-	offset, limit int64
-	full          bool
-}
-
-func (r attachmentRead) read(f *os.File, size int64) ([]byte, error) {
-	if r.offset > size {
-		return nil, model.ErrAttachmentOffset
-	}
-	length := size
-	if !r.full {
-		length = min(size-r.offset, r.limit)
-	}
-	data := make([]byte, length)
-	_, err := io.ReadFull(io.NewSectionReader(f, r.offset, length), data)
-	return data, err
 }
 
 func (s *Service) attachmentPath(a model.Attachment) string {
@@ -119,39 +109,24 @@ func (s *Service) cachedAttachmentSize(m model.Message, a model.Attachment, maxS
 	return size, err == nil && size >= 0 && size <= maxSize
 }
 
-func (s *Service) readCachedAttachment(m model.Message, a model.Attachment, maxSize int64, read attachmentRead) ([]byte, int64, bool, error) {
+func (s *Service) openCachedAttachment(m model.Message, a model.Attachment, maxSize int64) (*os.File, int64) {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	size, ok := s.cachedAttachmentSize(m, a, maxSize)
 	if !ok {
-		return nil, 0, false, nil
+		return nil, 0
 	}
 	path := s.attachmentPath(a)
-	if !read.full {
-		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Size() != size {
-			return nil, 0, false, nil
-		}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != size {
+		return nil, 0
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, 0, false, nil
-	}
-	defer f.Close()
-	var data []byte
-	if read.full {
-		data, err = io.ReadAll(io.LimitReader(f, maxSize+1))
-		if err != nil || int64(len(data)) != size {
-			return nil, 0, false, nil
-		}
-	} else {
-		data, err = read.read(f, size)
-		if err != nil && !errors.Is(err, model.ErrAttachmentOffset) {
-			return nil, 0, false, nil
-		}
+		return nil, 0
 	}
 	s.db.Exec("UPDATE mail_files SET used=? WHERE id=?", time.Now().UnixNano(), a.ID)
-	return data, size, true, err
+	return f, size
 }
 
 func (s *Service) attachmentSecret(b model.Mailbox) ([]byte, error) {
@@ -201,15 +176,20 @@ func attachmentProviderError(err error) error {
 	return model.ErrAttachmentTemporary
 }
 
-func (s *Service) attachment(ctx context.Context, m model.Message, a model.Attachment, read attachmentRead) ([]byte, int64, error) {
+// OpenAttachment returns a verified file at offset zero and its decoded size.
+// The caller owns the file. On supported systems the open descriptor remains
+// readable after an eviction unlinks the cached file.
+func (s *Service) OpenAttachment(ctx context.Context, m model.Message, a model.Attachment) (*os.File, int64, error) {
 	if !internalID.MatchString(a.ID) {
 		return nil, 0, model.ErrAttachmentUnavailable
 	}
-	// Serialize reads and downloads for this attachment. Temporary files are
-	// outside the cache and remain safe while eviction runs during a transfer.
+	// Serialize cache lookup and downloads for this attachment.
 	lock := s.lock("file:" + a.ID)
 	lock.Lock()
 	defer lock.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
 	cfg, b, err := s.attachmentMailbox(m, a)
 	if err != nil {
 		return nil, 0, err
@@ -217,11 +197,12 @@ func (s *Service) attachment(ctx context.Context, m model.Message, a model.Attac
 	if !s.validAttachment(b, m, a) {
 		return nil, 0, model.ErrAttachmentUnavailable
 	}
-	if data, size, ok, err := s.readCachedAttachment(m, a, cfg.MaxAttachment, read); ok {
+	if f, size := s.openCachedAttachment(m, a, cfg.MaxAttachment); f != nil {
 		if !s.validAttachment(b, m, a) {
+			f.Close()
 			return nil, 0, model.ErrAttachmentUnavailable
 		}
-		return data, size, err
+		return f, size, nil
 	}
 
 	secret, err := s.attachmentSecret(b)
@@ -242,8 +223,13 @@ func (s *Service) attachment(ctx context.Context, m model.Message, a model.Attac
 	if err != nil {
 		return nil, 0, err
 	}
-	defer os.Remove(f.Name())
-	defer f.Close()
+	opened := false
+	defer func() {
+		if !opened {
+			f.Close()
+			os.Remove(f.Name())
+		}
+	}()
 	writer := &bounded{w: f, remaining: cfg.MaxAttachment}
 	if err = p.Download(ctx, m.RemoteID, a.RemoteID, writer); err != nil {
 		if !s.validAttachment(b, m, a) {
@@ -252,9 +238,8 @@ func (s *Service) attachment(ctx context.Context, m model.Message, a model.Attac
 		return nil, 0, attachmentProviderError(err)
 	}
 	size := cfg.MaxAttachment - writer.remaining
-	data, readErr := read.read(f, size)
-	if readErr != nil && !errors.Is(readErr, model.ErrAttachmentOffset) {
-		return nil, 0, readErr
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
+		return nil, 0, err
 	}
 
 	s.cacheMu.Lock()
@@ -263,21 +248,29 @@ func (s *Service) attachment(ctx context.Context, m model.Message, a model.Attac
 	if err != nil || !s.validAttachment(b, m, a) || a.Size > cfg.MaxAttachment || size > cfg.MaxAttachment {
 		return nil, 0, model.ErrAttachmentUnavailable
 	}
-	if cfg.MaxCache > 0 && size <= cfg.MaxCache {
-		if err = f.Close(); err != nil {
-			return nil, 0, err
-		}
-		path := s.attachmentPath(a)
-		if err = os.Rename(f.Name(), path); err != nil {
-			return nil, 0, err
-		}
-		if _, err = s.db.Exec("INSERT OR REPLACE INTO mail_files VALUES(?,?,?,?)", a.ID, m.ID, size, time.Now().UnixNano()); err != nil {
-			os.Remove(path)
-			return nil, 0, err
-		}
-		s.evict(cfg.MaxCache)
+	if err = s.cacheAttachment(m, a, f, size, cfg.MaxCache); err != nil {
+		return nil, 0, err
 	}
-	return data, size, readErr
+	opened = true
+	return f, size, nil
+}
+
+// cacheAttachment publishes the file or unlinks the temporary path while its
+// descriptor is still open. The caller holds cacheMu.
+func (s *Service) cacheAttachment(m model.Message, a model.Attachment, f *os.File, size, maxCache int64) error {
+	if maxCache == 0 || size > maxCache {
+		return os.Remove(f.Name())
+	}
+	path := s.attachmentPath(a)
+	if err := os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec("INSERT OR REPLACE INTO mail_files VALUES(?,?,?,?)", a.ID, m.ID, size, time.Now().UnixNano()); err != nil {
+		os.Remove(path)
+		return err
+	}
+	s.evict(maxCache)
+	return nil
 }
 
 const filesJoin = " FROM mail_files f JOIN messages m ON m.id=f.message JOIN mailboxes b ON b.id=m.mailbox_id"

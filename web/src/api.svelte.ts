@@ -226,6 +226,7 @@ export type Result = {
 export type Detail = {
   message: Message;
   decision: string;
+  blocked_by: string;
   trace: { name: string; result: string }[];
   visible: unknown;
 };

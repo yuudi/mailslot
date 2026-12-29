@@ -2,7 +2,6 @@ package mail
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,8 +31,18 @@ type statusError int
 func (e statusError) Error() string { return fmt.Sprintf("provider returned HTTP %d", e) }
 func (p *cloud) Close() error       { return nil }
 
-// Validate pagination URLs before attaching a bearer credential.
 func (p *cloud) get(ctx context.Context, path string, result any) error {
+	return p.getResponse(ctx, path, func(resp *http.Response) error {
+		if w, ok := result.(io.Writer); ok {
+			_, err := io.Copy(w, resp.Body)
+			return err
+		}
+		return json.NewDecoder(resp.Body).Decode(result)
+	})
+}
+
+// Validate pagination URLs before attaching a bearer credential.
+func (p *cloud) getResponse(ctx context.Context, path string, read func(*http.Response) error) error {
 	if p.box.Provider == "gmail" && path != userInfo && !strings.HasPrefix(path, gmail) || p.box.Provider == "graph" && !strings.HasPrefix(path, "https://graph.microsoft.com/v1.0/") {
 		return errScan
 	}
@@ -61,11 +70,7 @@ func (p *cloud) get(ctx context.Context, path string, result any) error {
 	if resp.StatusCode != 200 {
 		return statusError(resp.StatusCode)
 	}
-	if w, ok := result.(io.Writer); ok {
-		_, e = io.Copy(w, resp.Body)
-		return e
-	}
-	return json.NewDecoder(resp.Body).Decode(result)
+	return read(resp)
 }
 func (p *cloud) Test(ctx context.Context) (string, error) {
 	var identity, address string
@@ -105,12 +110,27 @@ func (p *cloud) Folders(ctx context.Context) ([]string, error) {
 	if p.box.Provider == "graph" {
 		return p.graphFolders(ctx)
 	}
+	// System labels use their reserved IDs as names when Gmail omits them
+	// from the catalog. An absent custom label has no display name.
+	for _, id := range []string{
+		"INBOX", "SPAM", "TRASH", "UNREAD", "STARRED", "IMPORTANT", "SENT", "DRAFT", "CHAT",
+		"CATEGORY_PERSONAL", "CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES", "CATEGORY_FORUMS",
+	} {
+		p.names[id] = id
+	}
 	var list struct{ Labels []struct{ ID, Name string } }
 	if e := p.get(ctx, gmail+"labels", &list); e != nil {
 		return nil, e
 	}
+	// An incomplete catalog must not remove labels from every local message.
+	if len(list.Labels) == 0 {
+		return nil, errScan
+	}
 	var folders []string
 	for _, l := range list.Labels {
+		if l.ID == "" || l.Name == "" {
+			return nil, errScan
+		}
 		p.names[l.ID] = l.Name
 		folders = append(folders, l.ID)
 	}
@@ -131,22 +151,13 @@ func (p *cloud) Download(ctx context.Context, id, key string, w io.Writer) error
 	if p.box.Provider == "graph" {
 		return p.get(ctx, graph+"messages/"+url.PathEscape(id)+"/attachments/"+url.PathEscape(key)+"/$value", w)
 	}
-	var payload struct{ Data string }
+	path := gmail + "messages/" + url.PathEscape(id)
 	if strings.HasPrefix(key, "inline:") {
-		var msg gmailMessage
-		if e := p.get(ctx, gmail+"messages/"+url.PathEscape(id), &msg); e != nil {
-			return e
-		}
-		part := msg.Payload.find(strings.TrimPrefix(key, "inline:"))
-		if part == nil {
-			return errScan
-		}
-		payload.Data = part.Body.Data
-	} else if e := p.get(ctx, gmail+"messages/"+url.PathEscape(id)+"/attachments/"+url.PathEscape(key), &payload); e != nil {
-		return e
+		return p.downloadGmailInline(ctx, path, strings.TrimPrefix(key, "inline:"), w)
 	}
-	_, e := io.Copy(w, base64.NewDecoder(base64.RawURLEncoding, strings.NewReader(strings.TrimRight(payload.Data, "="))))
-	return e
+	return p.getResponse(ctx, path+"/attachments/"+url.PathEscape(key)+"?fields="+url.QueryEscape("data,size"), func(resp *http.Response) error {
+		return decodeGmailAttachment(w, resp.Body)
+	})
 }
 func appendBody(m *model.Message, kind, data string) {
 	if kind == "text/html" {

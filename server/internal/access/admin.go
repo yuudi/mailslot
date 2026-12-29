@@ -302,6 +302,22 @@ func (s *Service) saveToken(req *http.Request) (any, error) {
 	_, e := s.db.Exec("INSERT INTO tokens(id,name,prefix,digest,rule_set_id,created_at,expires_at) VALUES(?,?,?,?,?,?,?)", model.ID(), t.Name, key[:11], d[:], t.RuleSetID, time.Now().Unix(), t.Expires)
 	return object{"token": key}, e
 }
+
+// A draft can still be tested against retained mail. Keep its match trace
+// separate from what MCP can disclose in the current mailbox state.
+func (r RuleSet) preview(m model.Message, b model.Mailbox, trace *[]object) (Action, string) {
+	if active(m, b) {
+		return r.decide(m, b, trace), ""
+	}
+	if trace != nil {
+		r.decide(m, b, trace)
+	}
+	if !model.InScope(b, m) {
+		return deny, "out_of_scope"
+	}
+	return deny, b.Status
+}
+
 func (s *Service) preview(req *http.Request) (any, error) {
 	id := req.PathValue("id")
 	var rules RuleSet
@@ -327,12 +343,12 @@ func (s *Service) preview(req *http.Request) (any, error) {
 		return nil, e
 	}
 	trace := []object{}
-	a := rules.decide(m, b, &trace)
+	a, blockedBy := rules.preview(m, b, &trace)
 	v := a.project(m, b, 200)
 	if a.Kind == "allow" {
 		v["body"] = m.Text
 	}
-	return object{"message": m, "trace": trace, "decision": a.Kind, "visible": v}, nil
+	return object{"message": m, "trace": trace, "decision": a.Kind, "blocked_by": blockedBy, "visible": v}, nil
 }
 func (s *Service) messages(req *http.Request) (any, error) {
 	q := req.URL.Query()
@@ -366,8 +382,9 @@ func (s *Service) messages(req *http.Request) (any, error) {
 		}
 		var decision string
 		if !summary {
-			decision = rules.decide(m, b, nil).Kind
-			if decision != "deny" && active(m, b) {
+			a, _ := rules.preview(m, b, nil)
+			decision = a.Kind
+			if decision != "deny" {
 				visible++
 			}
 		}

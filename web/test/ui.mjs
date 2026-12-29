@@ -408,12 +408,17 @@ test("embedded admin panel with an isolated data directory", async (t) => {
   await btn("Restore").waitFor();
   await count(1);
   await nav("Messages");
+  await p.getByLabel("Preview rule set").selectOption({ label: "Example" });
   await p
     .locator("label", { hasText: /^Mailbox/ })
     .locator("select")
     .selectOption(originalBox.id);
   await btn("Retained message").click();
   await see("Retained local body");
+  await see("Test · Matched");
+  await dialog.getByRole("heading", { name: "Rule test Hide" }).waitFor();
+  await see("MCP cannot read this mailbox while its status is “Archived”.");
+  await see("Hidden");
   await btn("Close").click();
   await nav("Mailboxes");
   await btn("Restore").click();

@@ -231,7 +231,7 @@ func TestCache(t *testing.T) {
 	}
 	m := storedMessage(t, s, "x")
 	setConfig(t, s, `{"max_attachment":3,"max_cache":4}`)
-	get := func(i int) error { _, e := s.Attachment(t.Context(), m, m.Attachments[i]); return e }
+	get := func(i int) error { _, _, e := s.AttachmentRange(t.Context(), m, m.Attachments[i], 0, 4); return e }
 	if get(0) == nil || get(2) == nil || f.downloads.Load() != 1 {
 		t.Fatal("size bypass")
 	}
@@ -267,7 +267,7 @@ func TestCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	activeMail := storedMessage(t, s, "active")
-	if _, err = s.Attachment(t.Context(), activeMail, activeMail.Attachments[0]); err != nil {
+	if _, _, err = s.AttachmentRange(t.Context(), activeMail, activeMail.Attachments[0], 0, 4); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{m.Attachments[1].ID, activeMail.Attachments[0].ID} {
@@ -689,7 +689,7 @@ func TestResume(t *testing.T) {
 		}
 		return `{"messages":[{"id":"one"}]}`, 200
 	})}}
-	if cp, e := p.gmailSync(t.Context(), &resumed); e != nil || cp != "50" || !resumed.seen["one"] {
+	if cp, e := p.gmailFullSync(t.Context(), &resumed); e != nil || cp != "50" || !resumed.seen["one"] {
 		t.Fatal(cp, e)
 	}
 	resumed.box.Version++

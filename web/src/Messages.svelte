@@ -105,7 +105,7 @@
         <table>
           <thead>
             <tr>
-              {#each [t("Subject", "主题"), t("From", "发件人"), t("Mailbox", "邮箱"), t("Received", "收取时间"), t("Rule", "规则结果")] as heading}<th>
+              {#each [t("Subject", "主题"), t("From", "发件人"), t("Mailbox", "邮箱"), t("Received", "收取时间"), t("MCP access", "MCP 可见性")] as heading}<th>
                   {heading}
                 </th>{/each}
             </tr>

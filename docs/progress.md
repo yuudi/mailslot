@@ -13,7 +13,7 @@
 ## 规则集与管理后台
 
 - TestIncompatibleDatabaseSchema 验证不兼容的数据库会被拒绝，TestSearchIndexReopen 验证数据库重开后 Unicode 全文索引仍可查询和更新。
-- TestDraftMessageSummary 和 TestPreviewUnsavedRuleSet 覆盖本地邮件分页、搜索及未保存的规则集预览。[浏览器测试](../web/test/ui.mjs)使用隔离数据库，验证全局继承、独立设置、取消与确认清除、草稿自动重测及宽窄屏布局。
+- TestDraftMessageSummary 和 TestPreviewUnsavedRuleSet 覆盖本地邮件分页、搜索及未保存的规则集预览。TestPreviewMailboxVisibility 检查邮箱状态和同步范围对列表、可见总数及预览的影响。[浏览器测试](../web/test/ui.mjs)使用隔离数据库，验证全局继承、独立设置、取消与确认清除、草稿自动重测、归档邮件预览及宽窄屏布局。
 - 浏览器测试还覆盖首次语言选择与持久化、SVG 图标、附件上限的 MB 与字节换算、邮箱本地邮件总数、邮件页码按钮与手动跳转。
 
 ## 六阶段进度
@@ -36,14 +36,14 @@
 | 接入与只读 | 已验证 | TestIMAPReadOnly、TestOAuthAndHistory、TestDeviceCodeFlow、TestGraphDelta、TestMCP 覆盖模拟接入及六工具发现。[TestProviderCoexistenceAndSharedOAuthApplication](../server/internal/mail/provider_coexistence_test.go) 验证五个邮箱四种配置并存、同一 Google OAuth 应用授权两个邮箱及各自独立刷新令牌 | 并存用例以模拟 HTTP 响应测试 Gmail API 和 Outlook Graph，Gmail IMAP 与自定义 IMAP 两个会话均使用 fake。真实账号检查见下文 |
 | 首次同步 | 已验证 | TestResume 覆盖中断续传，TestAdministration 检查起始日零点保留。TestIMAPMirrorScopeAndRestore 验证两类范围、从新到旧、仅取附件元数据。浏览器验证预填与清空，60 天取值由 Mailboxes.svelte 中的 localDate(60) 确认 | — |
 | 修改开始日期 | 已验证 | TestAdministration 覆盖预计数量、未确认不清理、确认后索引清理与旧任务写入拒绝。TestScopeRestoredFromBackup 验证重开数据库后保留 UTC+14 日期边界。浏览器验证跨时区重开、调晚取消后日期与邮件不变。TestIMAPMirrorScopeAndRestore 验证调早及清空日期后补齐历史 | — |
-| 同步调度 | 已验证 | TestSyncLifecycle 覆盖任务复用、冷却、超时后继续、暂停及手动同步。TestRefreshSharesWaitBudget 验证两邮箱并行、共用 5 秒预算且超时后继续。TestDefaultPeriodicMirrorWithoutRequests 通过设置上次成功时间验证无请求时默认一小时到期调度，未到期不触发 | — |
-| 镜像与去重 | 已验证 | TestPublish、TestSyncLifecycle 覆盖跨邮箱独立存储、失败保留与成功清理。TestIMAPReadOnly 验证模拟 Gmail 标签变化与 UIDVALIDITY 更新。TestIMAPMirrorScopeAndRestore 验证缩小后扩大范围和稳定 ID | — |
+| 同步调度 | 已验证 | TestSyncLifecycle 覆盖任务复用、冷却、超时后继续、暂停及手动同步。TestMailboxChangesCarrySyncProgress 验证间隔、冷却和暂停恢复保留进度，范围变化与归档恢复使旧进度失效。TestRefreshSharesWaitBudget 验证两邮箱并行、共用 5 秒预算且超时后继续。TestDefaultPeriodicMirrorWithoutRequests 通过设置上次成功时间验证无请求时默认一小时到期调度，未到期不触发 | — |
+| 镜像与去重 | 已验证 | TestPublish、TestSyncLifecycle 覆盖跨邮箱独立存储、失败保留与成功清理。TestIMAPReadOnly 验证模拟 Gmail 标签变化与 UIDVALIDITY 更新。TestGmailLabelReconciliationAndHistory 覆盖 Gmail API 标签改名、删除、中断重试和多类 History 事件跨页去重。TestIMAPMirrorScopeAndRestore 验证缩小后扩大范围和稳定 ID | — |
 | 邮箱生命周期 | 已验证 | TestAdministration、TestOAuthAndHistory、TestChanges 覆盖归档清凭证、身份不匹配、移除通知和永久删除确认。TestRestoringMailboxDoesNotExposePersistedMessages 验证恢复期间禁止读取与刷新。浏览器验证归档详情与同地址独立添加。TestIMAPMirrorScopeAndRestore 验证恢复后清理云端已移除的邮件 | — |
-| 附件 | 已验证 | TestCache、TestMCP 覆盖大小限制、缓存复用、LRU、归档下载限制、归档缓存不占活动配额及分段读取。Linux 下 TestCacheEvictionWaitsForReadAndRedownloads 验证读取期间不淘汰、淘汰后重新下载 | — |
+| 附件 | 已验证 | TestCache、TestMCP 覆盖大小限制、缓存复用、LRU、归档下载限制、归档缓存不占活动配额及分段读取。TestOpenAttachmentSurvivesEviction 验证 Linux 上淘汰后已有读取继续、新请求可重新下载。TestAdminAttachmentStreamsFromCache 覆盖管理端流式响应，TestGmailAttachmentLimitStopsReadingResponse 验证超限停止读取上游 | — |
 | 规则集隔离 | 已验证 | TestTokenIsolation、TestCursorExpiryAndPausedAccess 覆盖复制不带 Token、删除后失效、无效及过期认证。TestRuleSetCopyIsolatesConcurrentReaders 验证同一封邮件在两套规则集下的并行对照及复制后独立编辑 | — |
 | 规则边界 | 已验证 | TestOrderAddressAndQuotes、TestUncertainty、TestResetOverrides、TestInFlightRevocation 覆盖顺序、引用、正则、不确定解析、恢复继承与在途撤权。TestRuleTruthTableAndIndependentMailboxRules 验证多条件 AND、OR 真值组合与独立规则完整替代 | — |
 | 字段隔离 | 已验证 | TestMCP、TestChanges 覆盖仅时间可见、隐藏字段搜索与筛选、详情、附件及增量。TestHiddenFieldsLeaveCountsSnippetsAndPageBoundariesUnchanged 验证隐藏字段变化前后对照统计、摘要及分页边界 | — |
-| 正文与游标 | 已验证 | TestMCP、TestCursorExpiryAndPausedAccess、TestTokenIsolation 覆盖中英文检索、Markdown、HTML、纯文本回退、Unicode 分段、附件偏移、跨 Token 和换规则集失效 | — |
+| 正文与游标 | 已验证 | TestMCP、TestCursorExpiryAndPausedAccess、TestTokenIsolation 覆盖中英文检索、Markdown、HTML、纯文本回退、Unicode 分段、附件偏移、跨 Token 和换规则集失效。TestCursorReadErrorPreservesClientState 验证数据库读取恢复后列表、搜索和增量可用原游标重试 | — |
 | 增量权限 | 已验证 | [变更日志测试](../server/internal/access/change_log_test.go)覆盖变更合并、固定分页范围、权限复核、日志清理和续页重放。[初始化测试](../server/internal/access/changes_test.go)覆盖起点互斥、时区、空快照、数量限制、旧邮件跳过及分支恢复。TestChanges、TestHistoryBranches、TestCursorExpiryAndPausedAccess 覆盖快照期间新增、字段减少、隐藏变更静默、移除、分支游标及过期。TestChangesRetentionAndClientRemovalSets 验证 60 天滚动清理后仍有效的游标与不同客户端移除集合 | — |
 | 部署与运维 | 已验证 | TestConfig、TestOpenDB、TestAdministration 覆盖缺失密码、错误主密钥、重启后旧会话失效及 CSRF。TestDotEnvPrecedence 验证环境变量优先级。单文件和容器实测见下文。TestJSONStdoutOmitsMCPSecrets 检查 JSON 标准输出、请求成功与失败记录及敏感测试值脱敏 | — |
 

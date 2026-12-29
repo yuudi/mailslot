@@ -49,6 +49,8 @@ type Message struct {
 	SentAt      int64        `json:"sent_at"`
 	Attachments []Attachment `json:"attachments"`
 	ParseError  bool         `json:"parse_error"`
+
+	GmailLabelIDs []string `json:"-"`
 }
 
 var (
@@ -188,7 +190,10 @@ func Publish(db *sql.DB, b Mailbox, m Message) error {
 		}
 		m.Attachments[i].ID = id
 	}
-	raw, e := json.Marshal(m)
+	raw, e := json.Marshal(struct {
+		Message
+		GmailLabelIDs []string `json:"gmail_label_ids,omitempty"`
+	}{m, m.GmailLabelIDs})
 	if e != nil {
 		return e
 	}
