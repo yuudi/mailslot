@@ -61,7 +61,15 @@ type queryer interface {
 	Query(string, ...any) (*sql.Rows, error)
 }
 
-func ruleSets(db queryer) ([]RuleSet, error) {
+// Version and grant counts are server-managed, outside the editable rule set.
+type ruleSetInfo struct {
+	RuleSet
+	Version    int64 `json:"version"`
+	OAuthCount int   `json:"oauth_count"`
+	TokenCount int   `json:"token_count"`
+}
+
+func ruleSets(db queryer) ([]ruleSetInfo, error) {
 	rows, e := db.Query(`SELECT data,version,
 	(SELECT count(*) FROM tokens WHERE rule_set_id=rule_sets.id AND revoked=0 AND id NOT IN (SELECT id FROM oauth_grants)),
 	(SELECT count(*) FROM tokens t JOIN oauth_grants g ON t.id=g.id WHERE t.rule_set_id=rule_sets.id AND t.revoked=0 AND g.expires_at>unixepoch())
@@ -70,22 +78,19 @@ func ruleSets(db queryer) ([]RuleSet, error) {
 		return nil, e
 	}
 	defer rows.Close()
-	list := []RuleSet{}
+	list := []ruleSetInfo{}
 	for rows.Next() {
 		var data []byte
-		var r RuleSet
-		var count, grants int
-		var version int64
-		if e = rows.Scan(&data, &version, &count, &grants); e != nil {
+		var r ruleSetInfo
+		if e = rows.Scan(&data, &r.Version, &r.TokenCount, &r.OAuthCount); e != nil {
 			return nil, e
 		}
-		if e = json.Unmarshal(data, &r); e != nil {
+		if e = json.Unmarshal(data, &r.RuleSet); e != nil {
 			return nil, e
 		}
 		if e = r.compile(); e != nil {
 			return nil, e
 		}
-		r.Version, r.TokenCount, r.OAuthCount = version, count, grants
 		list = append(list, r)
 	}
 	return list, rows.Err()
@@ -112,8 +117,7 @@ func (s *Service) removeMailboxRules(tx *sql.Tx, id string, forget bool) error {
 		if forget {
 			r.Mailboxes = slices.DeleteFunc(r.Mailboxes, func(v string) bool { return v == id })
 		}
-		r.Version, r.TokenCount, r.OAuthCount = 0, 0, 0
-		data, _ := json.Marshal(r)
+		data, _ := json.Marshal(r.RuleSet)
 		if _, e = tx.Exec("UPDATE rule_sets SET data=?,version=version+1 WHERE id=?", string(data), r.ID); e != nil {
 			return e
 		}
@@ -208,12 +212,10 @@ func (s *Service) saveRuleSet(req *http.Request) (any, error) {
 	if e := r.compile(); e != nil {
 		return nil, e
 	}
-	r.Version, r.TokenCount, r.OAuthCount = 0, 0, 0
 	data, _ := json.Marshal(r)
 	if req.Method == "POST" {
 		_, e := s.db.Exec("INSERT INTO rule_sets(id,data) VALUES(?,?)", r.ID, string(data))
-		r.Version = 1
-		return r, e
+		return ruleSetInfo{RuleSet: r, Version: 1}, e
 	}
 	// Serialize confirmation with code redemption and grant reassignment.
 	tx, e := s.db.BeginTx(req.Context(), nil)
@@ -232,11 +234,12 @@ func (s *Service) saveRuleSet(req *http.Request) (any, error) {
 			return nil, oauthConfirmation
 		}
 	}
-	e = tx.QueryRow("UPDATE rule_sets SET data=?,version=version+1 WHERE id=? RETURNING version", string(data), id).Scan(&r.Version)
+	var version int64
+	e = tx.QueryRow("UPDATE rule_sets SET data=?,version=version+1 WHERE id=? RETURNING version", string(data), id).Scan(&version)
 	if e != nil {
 		return nil, e
 	}
-	return r, tx.Commit()
+	return ruleSetInfo{RuleSet: r, Version: version}, tx.Commit()
 }
 func affected(res sql.Result, e error) error {
 	if e != nil {

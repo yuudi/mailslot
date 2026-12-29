@@ -1,3 +1,5 @@
-## 内容
-
-详见 `./docs/` 目录
+- [系统设计](docs/design.md)
+- [开发与测试](docs/development.md)
+- [部署与运维](docs/deployment.md)
+- [MCP 接入](docs/mcp.md)
+- [验收进度](docs/progress.md)

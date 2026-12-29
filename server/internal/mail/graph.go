@@ -90,10 +90,8 @@ type graphMessage struct {
 	Body                               struct{ ContentType, Content string }
 }
 
-func (p *cloud) graphRead(ctx context.Context, st *scan, f string, g graphMessage) error {
-	// Delta pages contain only identifiers and timestamps. Fetch bodies for
-	// in-scope messages one at a time, in descending order of receipt.
-	id := g.ID
+func (p *cloud) graphRead(ctx context.Context, st *scan, id string) error {
+	var g graphMessage
 	if e := p.get(ctx, graph+"messages/"+url.PathEscape(id)+"?$select=id,parentFolderId,subject,from,toRecipients,ccRecipients,categories,receivedDateTime,sentDateTime,body,isDraft,changeKey", &g); e != nil {
 		if errors.Is(e, statusError(404)) {
 			delete(st.seen, id)
@@ -101,17 +99,15 @@ func (p *cloud) graphRead(ctx context.Context, st *scan, f string, g graphMessag
 		}
 		return e
 	}
-	if g.ID != id || g.ReceivedDateTime.IsZero() {
+	if g.ID != id || g.ReceivedDateTime.IsZero() || g.ParentFolderId == "" {
 		return errScan
 	}
-	if g.ParentFolderId != "" {
-		f = g.ParentFolderId
-	}
-	if _, found := p.names[f]; !found || g.IsDraft {
+	folder, found := p.names[g.ParentFolderId]
+	if !found || g.IsDraft {
 		delete(st.seen, id)
 		return nil
 	}
-	m := model.Message{RemoteID: g.ID, Subject: g.Subject, ReceivedAt: g.ReceivedDateTime.Unix(), From: g.From.EmailAddress.Address, Folders: []string{p.names[f]}, Labels: g.Categories}
+	m := model.Message{RemoteID: g.ID, Subject: g.Subject, ReceivedAt: g.ReceivedDateTime.Unix(), From: g.From.EmailAddress.Address, Folders: []string{folder}, Labels: g.Categories}
 	if !g.SentDateTime.IsZero() {
 		m.SentAt = g.SentDateTime.Unix()
 	}
@@ -159,8 +155,9 @@ func (p *cloud) graphSync(ctx context.Context, st *scan, folders []string) (stri
 	json.Unmarshal([]byte(st.checkpoint), &prior)
 	next := map[string]folderCheckpoint{}
 	type update struct {
-		folder string
-		g      graphMessage
+		id, folder, changeKey string
+		received              time.Time
+		repeated              bool
 	}
 	updates := map[string]update{}
 	removed := map[string]bool{}
@@ -197,13 +194,12 @@ func (p *cloud) graphSync(ctx context.Context, st *scan, folders []string) (stri
 				}
 				if len(g.Removed) != 0 || g.IsDraft || st.box.StartUTC != 0 && g.ReceivedDateTime.Unix() < st.box.StartUTC {
 					removed[g.ID] = true
-					if updates[g.ID].folder == f {
-						delete(updates, g.ID)
-					}
 					continue
 				}
-
-				updates[g.ID] = update{f, g}
+				// Delta pages are unordered. Keep a live candidate even when
+				// another page reports the same ID as removed.
+				_, repeated := updates[g.ID]
+				updates[g.ID] = update{g.ID, f, g.ChangeKey, g.ReceivedDateTime, repeated}
 			}
 			if page.Next == "" {
 				if page.Delta == "" {
@@ -233,20 +229,24 @@ func (p *cloud) graphSync(ctx context.Context, st *scan, folders []string) (stri
 	for _, u := range updates {
 		queue = append(queue, u)
 	}
-	slices.SortFunc(queue, func(a, b update) int { return b.g.ReceivedDateTime.Compare(a.g.ReceivedDateTime) })
+	slices.SortFunc(queue, func(a, b update) int { return b.received.Compare(a.received) })
 	st.progressLog.enter("fetch_messages", "delta_pages", pages, "messages_queued", len(queue))
 	for i, u := range queue {
 		st.progressLog.report("messages_processed", i)
-		revision := encode([]string{u.folder, p.names[u.folder], u.g.ChangeKey})
-		if u.g.ChangeKey != "" && st.resume[u.g.ID] == revision {
-			st.seen[u.g.ID] = true
+		// A repeated ID has no single reliable delta revision for resuming.
+		var revision string
+		if !removed[u.id] && !u.repeated && u.changeKey != "" {
+			revision = encode([]string{u.folder, p.names[u.folder], u.changeKey})
+		}
+		if revision != "" && st.resume[u.id] == revision {
+			st.seen[u.id] = true
 			continue
 		}
-		if e := p.graphRead(ctx, st, u.folder, u.g); e != nil {
+		if e := p.graphRead(ctx, st, u.id); e != nil {
 			return "", e
 		}
-		if st.progress != nil && u.g.ChangeKey != "" && st.seen[u.g.ID] {
-			if e := st.progress(u.g.ID, revision, ""); e != nil {
+		if st.progress != nil && revision != "" && st.seen[u.id] {
+			if e := st.progress(u.id, revision, ""); e != nil {
 				return "", e
 			}
 		}

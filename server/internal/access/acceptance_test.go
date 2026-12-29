@@ -8,6 +8,22 @@ import (
 	"github.com/yuudi/mailslot/server/internal/model"
 )
 
+func TestRuleSetLastSaveWins(t *testing.T) {
+	x := setup(t)
+	draft := x.api("GET", "/api/rule-sets", nil).([]any)[0].(object)
+	x.set(Action{Kind: "allow"})
+
+	// The older draft still contains the original deny policy.
+	draft["name"] = "Renamed"
+	x.api("PUT", "/api/rule-sets/default", draft)
+	got := x.api("GET", "/api/rule-sets", nil).([]any)[0].(object)
+	if got["name"] != "Renamed" || got["version"] != draft["version"].(float64)+2 {
+		t.Fatal(got)
+	}
+	m := x.put(model.Message{RemoteID: "one"})
+	x.fail("get_email", object{"id": m.ID}, "not_found")
+}
+
 func TestRuleSetCopyIsolatesConcurrentReaders(t *testing.T) {
 	x := setup(t)
 	// A paused mailbox serves persisted mail without invoking the fixture's

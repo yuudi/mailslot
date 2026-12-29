@@ -224,3 +224,66 @@ func TestGraphDelta(t *testing.T) {
 		t.Fatal("delta missed removal", e)
 	}
 }
+
+func TestGraphDeltaConflictingPages(t *testing.T) {
+	const live = `{"id":"a","receivedDateTime":"2025-01-01T00:00:00Z","changeKey":"v1"}`
+	const removed = `{"id":"a","@removed":{"reason":"deleted"}}`
+	const current = `{"id":"a","parentFolderId":"in","receivedDateTime":"2025-01-01T00:00:00Z","subject":"current"}`
+	for _, tc := range []struct {
+		name, first, second, detail string
+		status                      int
+		keep                        bool
+	}{
+		{"returned to inbox", live, removed, current, 200, true},
+		{"removal first", removed, live, current, 200, true},
+		{"repeated live record", live, live, current, 200, true},
+		{"moved away", removed, live, strings.Replace(current, `"in"`, `"out"`, 1), 200, false},
+		{"now a draft", live, removed, strings.Replace(current, `"subject"`, `"isDraft":true,"subject"`, 1), 200, false},
+		{"deleted", live, removed, "", 404, false},
+		{"retry", live, removed, "", 503, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			client := &http.Client{Transport: transport(func(r *http.Request) (string, int) {
+				switch r.URL.Path {
+				case "/v1.0/me/first":
+					return `{"value":[` + tc.first + `],"@odata.nextLink":"` + graph + `second"}`, 200
+				case "/v1.0/me/second":
+					return `{"value":[` + tc.second + `],"@odata.deltaLink":"` + graph + `next"}`, 200
+				case "/v1.0/me/messages/a":
+					reads++
+					return tc.detail, tc.status
+				case "/v1.0/me/messages/a/attachments":
+					return `{"value":[]}`, 200
+				default:
+					t.Fatalf("unexpected endpoint %s", r.URL)
+					return "", 500
+				}
+			})}
+			box := model.Mailbox{Provider: "graph", Scope: "inbox"}
+			p := cloud{box: box, client: client, names: map[string]string{"in": "Inbox"}, token: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "at"})}
+			var got model.Message
+			st := scan{
+				box: box, known: map[string]bool{"a": true}, seen: map[string]bool{},
+				checkpoint: encode(map[string]folderCheckpoint{"in": {graph + "first", "Inbox"}}),
+				publish:    func(m model.Message) error { got = m; return nil },
+			}
+			if tc.second == live {
+				st.resume = map[string]string{"a": encode([]string{"in", "Inbox", "v1"})}
+			}
+			cp, err := p.graphSync(t.Context(), &st, []string{"in"})
+			if reads != 1 {
+				t.Fatalf("expected one current-state read, got %d", reads)
+			}
+			if tc.status == 503 {
+				if err == nil || cp != "" {
+					t.Fatalf("failed read advanced checkpoint: %q, %v", cp, err)
+				}
+				return
+			}
+			if err != nil || !strings.Contains(cp, graph+"next") || st.seen["a"] != tc.keep || (got.Subject == "current") != tc.keep {
+				t.Fatalf("checkpoint=%q seen=%v message=%+v err=%v", cp, st.seen, got, err)
+			}
+		})
+	}
+}
