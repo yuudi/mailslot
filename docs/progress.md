@@ -12,7 +12,7 @@
 
 ## 规则集与管理后台
 
-- 数据库版本 3 使用 `rule_sets` 表。TestIncompatibleDatabaseVersion 验证不兼容版本会被拒绝，TestSearchIndexReopen 验证数据库重开后 Unicode 全文索引仍可查询和更新。
+- TestIncompatibleDatabaseSchema 验证不兼容的数据库会被拒绝，TestSearchIndexReopen 验证数据库重开后 Unicode 全文索引仍可查询和更新。
 - TestDraftMessageSummary 和 TestPreviewUnsavedRuleSet 覆盖本地邮件分页、搜索及未保存的规则集预览。[浏览器测试](../web/test/ui.mjs)使用隔离数据库，验证全局继承、独立设置、取消与确认清除、草稿自动重测及宽窄屏布局。
 - 浏览器测试还覆盖首次语言选择与持久化、SVG 图标、附件上限的 MB 与字节换算、邮箱本地邮件总数、邮件页码按钮与手动跳转。
 
@@ -44,7 +44,7 @@
 | 规则边界 | 已验证 | TestOrderAddressAndQuotes、TestUncertainty、TestResetOverrides、TestInFlightRevocation 覆盖顺序、引用、正则、不确定解析、恢复继承与在途撤权。TestRuleTruthTableAndIndependentMailboxRules 验证多条件 AND、OR 真值组合与独立规则完整替代 | — |
 | 字段隔离 | 已验证 | TestMCP、TestChanges 覆盖仅时间可见、隐藏字段搜索与筛选、详情、附件及增量。TestHiddenFieldsLeaveCountsSnippetsAndPageBoundariesUnchanged 验证隐藏字段变化前后对照统计、摘要及分页边界 | — |
 | 正文与游标 | 已验证 | TestMCP、TestCursorExpiryAndPausedAccess、TestTokenIsolation 覆盖中英文检索、Markdown、HTML、纯文本回退、Unicode 分段、附件偏移、跨 Token 和换规则集失效 | — |
-| 增量权限 | 已验证 | [初始化测试](../server/internal/access/changes_test.go)覆盖起点互斥、时区、空快照、数量限制、旧邮件跳过及分支恢复。TestChanges、TestHistoryBranches、TestCursorExpiryAndPausedAccess 覆盖快照期间新增、字段减少、隐藏变更静默、移除、分支游标及过期。TestChangesRetentionAndClientRemovalSets 验证 60 天滚动清理后仍有效的游标与不同客户端移除集合 | — |
+| 增量权限 | 已验证 | [变更日志测试](../server/internal/access/change_log_test.go)覆盖变更合并、固定分页范围、权限复核、日志清理和续页重放。[初始化测试](../server/internal/access/changes_test.go)覆盖起点互斥、时区、空快照、数量限制、旧邮件跳过及分支恢复。TestChanges、TestHistoryBranches、TestCursorExpiryAndPausedAccess 覆盖快照期间新增、字段减少、隐藏变更静默、移除、分支游标及过期。TestChangesRetentionAndClientRemovalSets 验证 60 天滚动清理后仍有效的游标与不同客户端移除集合 | — |
 | 部署与运维 | 已验证 | TestConfig、TestOpenDB、TestAdministration 覆盖缺失密码、错误主密钥、重启后旧会话失效及 CSRF。TestDotEnvPrecedence 验证环境变量优先级。单文件和容器实测见下文。TestJSONStdoutOmitsMCPSecrets 检查 JSON 标准输出、请求成功与失败记录及敏感测试值脱敏 | — |
 
 最新追加的模拟用例覆盖 Gmail IMAP 多标签与移出收件箱、UIDVALIDITY 变化后重抓同一 UID、恢复身份不匹配时保留数据并阻止同步、网络中断保留已缓存附件。上述用例已在最终一轮静态检查与竞态测试中通过。

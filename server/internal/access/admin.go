@@ -36,7 +36,6 @@ CREATE TABLE IF NOT EXISTS tokens(id TEXT PRIMARY KEY,name TEXT NOT NULL,prefix 
 CREATE TABLE IF NOT EXISTS cursors(id TEXT PRIMARY KEY,token TEXT NOT NULL REFERENCES tokens(id) ON DELETE CASCADE,epoch INTEGER NOT NULL,kind TEXT NOT NULL,ts INTEGER NOT NULL,data BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS cursor_expiry ON cursors(ts);
 INSERT OR IGNORE INTO rule_sets(id,data) VALUES('default','{"id":"default","name":"Default","all":true,"global":{"default":{"kind":"deny","fields":[]}}}');
-DELETE FROM cursors WHERE ts<=unixepoch()-5184000;
 `
 
 func New(db *sql.DB, sync Sync, baseURL ...string) (*Service, error) {

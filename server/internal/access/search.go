@@ -74,7 +74,7 @@ func receivedBound(value string, allowDate bool) (int64, error) {
 }
 
 func (q *listing) validate(kind string) error {
-	// Store the default order as omitted, including in pre-ordering cursors.
+	// Omit the default order when comparing cursor filters.
 	if q.Order == "desc" {
 		q.Order = ""
 	}
@@ -207,6 +207,11 @@ func (s *Service) scan(ctx context.Context, p *principal, filter messageFilter, 
 	if p != nil {
 		sql += " AND b.status IN ('active','paused') AND (v.version IS NOT ? OR v.action IS NOT 'deny')"
 		args = append(args, p.version)
+		if !p.ruleSet.All {
+			boxes, _ := json.Marshal(p.ruleSet.Mailboxes)
+			sql += " AND m.mailbox_id IN (SELECT value FROM json_each(?))"
+			args = append(args, string(boxes))
+		}
 	}
 	if filter.mailboxID != "" {
 		sql += " AND m.mailbox_id=?"
@@ -234,18 +239,11 @@ func (s *Service) scan(ctx context.Context, p *principal, filter messageFilter, 
 		}
 	}
 	if r := filter.changes; r != nil {
-		switch {
-		case r.AfterSeq == nil:
+		sql += " AND m.id NOT IN (SELECT message FROM message_arrivals WHERE seq>?)"
+		args = append(args, r.Seq)
+		if r.AfterSeq == nil {
 			sql += " AND m.received_at>=?"
 			args = append(args, r.Since)
-		case r.Stream == "":
-			// Inserts racing the initial scan belong to the next delta.
-			sql += " AND m.id NOT IN (SELECT message FROM message_arrivals WHERE seq>?)"
-			args = append(args, *r.AfterSeq)
-		default:
-			sql += ` AND m.id IN (SELECT message FROM stream_initial WHERE stream=?
-			 UNION ALL SELECT message FROM message_arrivals WHERE seq>?)`
-			args = append(args, r.Stream, *r.AfterSeq)
 		}
 	}
 	q := strings.ToLower(filter.query)

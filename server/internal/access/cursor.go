@@ -3,10 +3,9 @@ package access
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"sort"
-	"time"
 
 	"github.com/yuudi/mailslot/server/internal/model"
 )
@@ -29,7 +28,10 @@ func (s *Service) save(ctx context.Context, p principal, kind string, v any) (st
 func (s *Service) load(ctx context.Context, p principal, kind, id string, v any) error {
 	var data []byte
 	e := s.db.QueryRowContext(ctx, "SELECT data FROM cursors WHERE id=? AND token=? AND epoch=? AND kind=? AND ts>unixepoch()-5184000", id, p.id, p.epoch, kind).Scan(&data)
-	if e != nil || json.Unmarshal(data, v) != nil {
+	if e != nil && e != sql.ErrNoRows {
+		return e
+	}
+	if e == sql.ErrNoRows || json.Unmarshal(data, v) != nil {
 		return expired
 	}
 	return nil
@@ -165,101 +167,4 @@ func (q *Changes) validate() (int64, error) {
 		return 0, invalid
 	}
 	return receivedBound(*q.Since, true)
-}
-
-func (s *Service) changes(ctx context.Context, p principal, q Changes) (object, error) {
-	since, e := q.validate()
-	if e != nil {
-		return nil, e
-	}
-	state, e := s.resume(ctx, p, q.Cursor)
-	if e != nil {
-		return nil, e
-	}
-	if e := s.refresh(ctx, p, ""); e != nil {
-		return nil, e
-	}
-	initial := q.Cursor == ""
-	if initial {
-		state.Since = since
-		if q.InitialLimit != nil {
-			var seq int64
-			if e := s.db.QueryRowContext(ctx, "SELECT coalesce(max(seq),0) FROM message_arrivals").Scan(&seq); e != nil {
-				return nil, e
-			}
-			state.AfterSeq = &seq
-		}
-	}
-	snapshot := initial || state.pending > 0
-
-	seen := map[string]bool{}
-	updates := []object{}
-	removed := []string{}
-	more := false
-	visit := func(m model.Message, b model.Mailbox, gen string) bool {
-		old, exists := state.members[m.ID]
-		if !active(m, b) || snapshot && !initial && (!exists || old != "") {
-			return true
-		}
-		a := p.ruleSet.decide(m, b, nil)
-		if a.Kind == "deny" {
-			return true
-		}
-		seen[m.ID] = true
-		keepScanning := q.InitialLimit == nil || len(seen) < *q.InitialLimit
-		if snapshot && len(updates) == q.Limit {
-			more = true
-			if initial {
-				state.updates[m.ID] = ""
-			}
-			return keepScanning
-		}
-		v := a.project(m, b, 200)
-		fp := fingerprint(v, m, a)
-		if old == fp {
-			return true
-		}
-		if len(updates) == q.Limit {
-			more = true
-			return true
-		}
-		p.reads[m.ID] = gen
-		updates = append(updates, v)
-		state.updates[m.ID] = fp
-		return keepScanning
-	}
-	if q.InitialLimit == nil || *q.InitialLimit > 0 {
-		if e := s.scan(ctx, &p, messageFilter{changes: &state.revision}, visit); e != nil {
-			return nil, e
-		}
-	}
-	if snapshot && !initial {
-		for id, fp := range state.members {
-			if fp == "" && !seen[id] {
-				state.removed = append(state.removed, id)
-			}
-		}
-	}
-	if !snapshot {
-		for id := range state.members {
-			if !seen[id] {
-				removed = append(removed, id)
-			}
-		}
-		sort.Strings(removed)
-		n := q.Limit - len(updates)
-		if len(removed) > n {
-			removed = removed[:n]
-			more = true
-		}
-		state.removed = removed
-	}
-	if !more {
-		state.Started = time.Now().Unix()
-	}
-	id, e := s.advance(ctx, p, state)
-	if e != nil {
-		return nil, e
-	}
-	return object{"snapshot": snapshot, "upserts": updates, "removed": removed, "has_more": more, "next_cursor": id}, nil
 }

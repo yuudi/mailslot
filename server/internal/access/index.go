@@ -40,10 +40,6 @@ END;
 CREATE TRIGGER IF NOT EXISTS visibility_edit_address AFTER UPDATE OF address ON mailboxes WHEN old.address<>new.address BEGIN
  UPDATE visibility SET action=NULL,generation=randomblob(16) WHERE message_id IN (SELECT id FROM messages WHERE mailbox_id=new.id);
 END;
-INSERT OR IGNORE INTO visibility(rule_set_id,message_id,version)
- SELECT r.id,m.id,r.version FROM rule_sets r CROSS JOIN messages m
- WHERE NOT EXISTS (SELECT 1 FROM metadata WHERE key='visibility_v1');
-INSERT OR IGNORE INTO metadata(key,value) VALUES('visibility_v1',1);
 `
 
 func Run(ctx context.Context, db *sql.DB) {

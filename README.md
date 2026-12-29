@@ -38,7 +38,7 @@ Open <http://localhost:8080> and sign in as `admin`. For remote access, mailbox 
 
 ## Build and run from source
 
-Install Go 1.26 or later, Node.js 24, npm, and Make. Run these commands from the repository root. This build requires database schema version 3. Back up earlier databases before upgrading. There is no automatic migration. For an existing v3 database, keep its original `MASTER_KEY` and skip key generation.
+Install Go 1.26 or later, Node.js 24, npm, and Make. Run these commands from the repository root. Start with an empty data directory. When reopening a database created by this build, keep its original `MASTER_KEY` and skip key generation.
 
 ```sh
 make build

@@ -32,9 +32,11 @@ const searchContent = `concat_ws(char(10),data->>'subject',data->>'from',
  (SELECT group_concat(value,char(10)) FROM json_each(data,'$.cc')),
  data->>'text',(SELECT group_concat(value->>'name',char(10)) FROM json_each(data,'$.attachments')))`
 
+const schemaVersion = 4
+
 const schema = `
-CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, value BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS mailboxes(
+CREATE TABLE metadata(key TEXT PRIMARY KEY, value BLOB NOT NULL);
+CREATE TABLE mailboxes(
  id TEXT PRIMARY KEY,address TEXT NOT NULL,provider TEXT NOT NULL,
  host TEXT NOT NULL DEFAULT '',port INTEGER NOT NULL DEFAULT 993,username TEXT NOT NULL DEFAULT '',
  start_date TEXT NOT NULL DEFAULT '',start_utc INTEGER NOT NULL DEFAULT 0,
@@ -44,28 +46,61 @@ CREATE TABLE IF NOT EXISTS mailboxes(
  identity TEXT NOT NULL DEFAULT '',interval INTEGER NOT NULL DEFAULT 3600,
  cooldown INTEGER NOT NULL DEFAULT 60,secret BLOB
 );
-CREATE TABLE IF NOT EXISTS messages(
+CREATE TABLE messages(
  id TEXT PRIMARY KEY, mailbox_id TEXT NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
  remote_id TEXT NOT NULL, received_at INTEGER NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),
  UNIQUE(mailbox_id,remote_id)
 );
-CREATE INDEX IF NOT EXISTS chronological ON messages(received_at DESC,id DESC);
-CREATE INDEX IF NOT EXISTS mailbox_chronological ON messages(mailbox_id,received_at DESC,id DESC);
-CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(id UNINDEXED,content,tokenize='trigram');
-CREATE VIEW IF NOT EXISTS searchable AS SELECT rowid AS rid,id,
+CREATE INDEX chronological ON messages(received_at DESC,id DESC);
+CREATE INDEX mailbox_chronological ON messages(mailbox_id,received_at DESC,id DESC);
+CREATE VIRTUAL TABLE messages_fts USING fts5(id UNINDEXED,content,tokenize='trigram');
+CREATE VIEW searchable AS SELECT rowid AS rid,id,
  mailslot_lower(` + searchContent + `) AS content
  FROM messages;
-CREATE TRIGGER IF NOT EXISTS index_insert AFTER INSERT ON messages BEGIN
+CREATE TRIGGER index_insert AFTER INSERT ON messages BEGIN
  INSERT INTO messages_fts(rowid,id,content) SELECT rid,id,content FROM searchable WHERE rid=new.rowid;
 END;
-CREATE TRIGGER IF NOT EXISTS index_update AFTER UPDATE ON messages BEGIN
+CREATE TRIGGER index_update AFTER UPDATE ON messages BEGIN
  DELETE FROM messages_fts WHERE rowid=old.rowid;
  INSERT INTO messages_fts(rowid,id,content) SELECT rid,id,content FROM searchable WHERE rid=new.rowid;
 END;
-CREATE TRIGGER IF NOT EXISTS index_delete AFTER DELETE ON messages BEGIN
+CREATE TRIGGER index_delete AFTER DELETE ON messages BEGIN
  DELETE FROM messages_fts WHERE rowid=old.rowid;
 END;
-PRAGMA user_version=3;`
+CREATE TABLE message_changes(
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ message TEXT NOT NULL,
+ changed_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX message_changes_changed_at ON message_changes(changed_at);
+CREATE TABLE message_arrivals(
+ message TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ seq INTEGER NOT NULL UNIQUE
+);
+CREATE TABLE change_state(
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ floor INTEGER NOT NULL DEFAULT 0,
+ mailbox_version INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO change_state(id) VALUES(1);
+CREATE TRIGGER message_change_insert AFTER INSERT ON messages BEGIN
+ INSERT INTO message_changes(message) VALUES(new.id);
+ INSERT INTO message_arrivals(message,seq) VALUES(new.id,last_insert_rowid());
+END;
+CREATE TRIGGER message_change_update AFTER UPDATE ON messages BEGIN
+ INSERT INTO message_changes(message) VALUES(new.id);
+END;
+CREATE TRIGGER message_change_delete AFTER DELETE ON messages BEGIN
+ INSERT INTO message_changes(message) VALUES(old.id);
+END;
+CREATE TRIGGER mailbox_visibility_change AFTER UPDATE ON mailboxes
+ WHEN old.address IS NOT new.address
+   OR old.scope IS NOT new.scope
+   OR old.start_utc IS NOT new.start_utc
+   OR (old.status IN ('active','paused')) IS NOT (new.status IN ('active','paused'))
+BEGIN
+ UPDATE change_state SET mailbox_version=mailbox_version+1 WHERE id=1;
+END;`
 
 func OpenDB(dir string, v Vault) (db *sql.DB, err error) {
 	abs, e := filepath.Abs(dir)
@@ -114,10 +149,16 @@ func OpenDB(dir string, v Vault) (db *sql.DB, err error) {
 	if e = tx.QueryRow("PRAGMA user_version").Scan(&version); e != nil {
 		return nil, e
 	}
-	if version != 0 && version != 3 {
-		return nil, fmt.Errorf("incompatible database schema version %d, expected 3", version)
-	}
-	if version == 0 {
+	switch version {
+	case schemaVersion:
+	case 0:
+		var hasSchema bool
+		if e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema)").Scan(&hasSchema); e != nil {
+			return nil, e
+		}
+		if hasSchema {
+			return nil, errors.New("incompatible database schema: unversioned database is not empty")
+		}
 		if _, e = tx.Exec(schema); e != nil {
 			return nil, e
 		}
@@ -128,6 +169,11 @@ func OpenDB(dir string, v Vault) (db *sql.DB, err error) {
 		if _, e = tx.Exec("INSERT INTO metadata VALUES('key_check',?)", key); e != nil {
 			return nil, e
 		}
+		if _, e = tx.Exec(fmt.Sprintf("PRAGMA user_version=%d", schemaVersion)); e != nil {
+			return nil, e
+		}
+	default:
+		return nil, fmt.Errorf("incompatible database schema version %d, expected %d", version, schemaVersion)
 	}
 	var encoded []byte
 	if e = tx.QueryRow("SELECT value FROM metadata WHERE key='key_check'").Scan(&encoded); e != nil {
@@ -136,5 +182,8 @@ func OpenDB(dir string, v Vault) (db *sql.DB, err error) {
 	if p, e := v.Open(encoded); e != nil || string(p) != "mailslot/v1" {
 		return nil, errors.New("MASTER_KEY does not match database")
 	}
-	return db, tx.Commit()
+	if e = tx.Commit(); e != nil {
+		return nil, e
+	}
+	return db, nil
 }
