@@ -24,7 +24,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM ${BINARY_STAGE} AS binaries
 
 FROM --platform=$BUILDPLATFORM alpine:3.23 AS runtime
-RUN mkdir -p /runtime-root && mkdir -m 700 /runtime-root/data
+# SQLite needs a writable temporary directory when publishing messages.
+RUN mkdir -p /runtime-root && mkdir -m 700 /runtime-root/data /runtime-root/tmp
 
 FROM scratch
 ARG TARGETARCH

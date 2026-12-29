@@ -112,6 +112,10 @@ Web OAuth 的回调会显示具体的错误类型。遇到 `oauth_missing_state`
 
 授权后，邮箱可能显示「首次同步进行中」，直到邮件扫描完成并保存同步位置。点击 Mailboxes 中的「同步」手动触发或等待当前任务，再查看服务的标准输出。Compose 部署可执行 `docker compose logs -f mailslot`，首次同步进度需要 `LOG_LEVEL=info` 或 `debug`。
 
+如果写入邮件（`publish_message`）时报 `sqlite_code=6410`（`no_temp_directory`），SQLite 找不到可写的临时目录。当前镜像为运行用户提供了私有的 `/tmp`。使用旧镜像或只读根文件系统时，可在项目 Compose 的 `.env` 中设置 `SQLITE_TMPDIR=/data/tmp`，沿用原来的镜像和数据卷执行 `docker compose up -d --force-recreate mailslot`。该目录由服务启动时在数据卷内创建。自定义数据路径时按实际容器路径调整。
+
+Gmail 应用专用密码接入（`gmail_imap`）通过账号校验后，先枚举文件夹（`list_folders`）和邮件（`imap_scan`），再用第二条只读连接获取 Gmail 邮件 ID 和标签（`imap_gmail_metadata`）。开始读取邮件（`fetch_messages`）前，本地邮件数可能仍为 0。失败时查看同一条 `mailbox sync failed` 日志中的 `phase`、`operation` 和 `reason`。例如，`imap_gmail_login` 表示第二次登录失败，`gmail_invalid_labels` 表示无法读取标签列表，`imap_uidvalidity_changed` 表示文件夹的 UID 已失效，需要重新扫描。无需删除邮箱，保留原配置重试即可。
+
 Microsoft Graph 依次核验账号（`verify_account`）、读取文件夹（`list_folders`）、分页枚举邮件（`list_deltas`）和获取同步范围内的邮件及附件元数据（`fetch_messages`）。日期范围在枚举时应用，历史邮件较多的文件夹可能需要拉取多页。查看 `mailbox initial sync progress` 中的累计页数或已处理封数。若出现 `mailbox sync failed`，查看同一 `mailbox_id` 的 `phase`、`reason` 及可用的 `http_status`，用来定位失败的操作。
 
 ## MCP 客户端

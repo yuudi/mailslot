@@ -7,8 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"log"
 	"mime"
 	"mime/quotedprintable"
 	"net"
@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	legacy "github.com/emersion/go-imap"
 	oldclient "github.com/emersion/go-imap/client"
@@ -63,7 +64,12 @@ func (p *imapProvider) Test(context.Context) (string, error) {
 	return net.JoinHostPort(p.box.Host, strconv.Itoa(p.box.Port)) + "/" + p.box.Username, p.c.Noop().Wait()
 }
 
-var errScan = errors.New("incomplete mailbox scan")
+var (
+	errScan           = errors.New("incomplete mailbox scan")
+	errGmailLabels    = errors.New("invalid Gmail labels")
+	errGmailMessageID = errors.New("invalid Gmail message ID")
+	errUIDValidity    = errors.New("IMAP UIDVALIDITY changed")
+)
 
 func (p *imapProvider) Folders(context.Context) ([]string, error) {
 	if p.box.Scope == "inbox" {
@@ -130,15 +136,12 @@ func (p *imapProvider) selectFolder(f string) (uint32, error) {
 
 // go-imap/v2 lacks the Gmail FETCH extensions. Use a separate read-only
 // connection for those two fields and require the same UIDVALIDITY.
-func (p *imapProvider) gmailMetadata(ctx context.Context, f string, v uint32, items []candidate) error {
+func (p *imapProvider) gmailMetadata(ctx context.Context, conn net.Conn, items []candidate, progress *syncProgress) error {
+	defer conn.Close()
 	if len(items) == 0 {
 		return nil
 	}
-	conn, e := dial(ctx, p.box)
-	if e != nil {
-		return e
-	}
-	defer conn.Close()
+	ref := items[0].ref
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	conn.SetDeadline(time.Now().Add(10 * time.Minute))
@@ -146,16 +149,31 @@ func (p *imapProvider) gmailMetadata(ctx context.Context, f string, v uint32, it
 	if e != nil {
 		return e
 	}
+	// The v1 reader logs raw server responses and local socket closure to stderr.
+	// Configure its concurrency-safe logger without racing the reader goroutine.
+	if logger, ok := c.ErrorLog.(*log.Logger); ok {
+		logger.SetOutput(io.Discard)
+	}
+	c.Timeout = 10 * time.Minute
+	defer func() {
+		c.Timeout = 5 * time.Second
+		_ = c.Logout()
+	}()
+	progress.step("imap_gmail_login")
 	if e = c.Login(p.box.Username, p.password); e != nil {
 		return e
 	}
-	box, e := c.Select(f, true)
+	progress.step("imap_gmail_select")
+	box, e := c.Select(ref.Folder, true)
 	if e != nil {
 		return e
 	}
-	if box.UidValidity != v {
-		return errScan
+	if box.UidValidity != ref.Validity {
+		return errUIDValidity
 	}
+	progress.enter("imap_gmail_metadata", "messages_queued", len(items))
+	progress.step("imap_gmail_fetch")
+	processed := 0
 	for chunk := range slices.Chunk(items, 500) {
 		set := new(legacy.SeqSet)
 		byUID := map[uint32]*candidate{}
@@ -164,50 +182,88 @@ func (p *imapProvider) gmailMetadata(ctx context.Context, f string, v uint32, it
 			set.AddNum(uid)
 			byUID[uid] = &chunk[i]
 		}
-		ch := make(chan *legacy.Message, len(chunk))
-		if e = c.UidFetch(set, []legacy.FetchItem{legacy.FetchUid, "X-GM-MSGID", "X-GM-LABELS"}, ch); e != nil {
-			return e
-		}
+		// Unsolicited flag updates can carry the same UID. Drain FETCH while
+		// it runs, even on malformed metadata, so the reader cannot block.
+		ch := make(chan *legacy.Message)
+		done := make(chan error, 1)
+		go func() {
+			done <- c.UidFetch(set, []legacy.FetchItem{legacy.FetchUid, "X-GM-MSGID", "X-GM-LABELS"}, ch)
+		}()
+		var parseErr error
 		for m := range ch {
 			item := byUID[m.Uid]
-			if item == nil {
+			if item == nil || parseErr != nil {
 				continue
 			}
-			id := fmt.Sprint(m.Items["X-GM-MSGID"])
-			if _, e = strconv.ParseUint(id, 10, 64); e != nil {
-				return errScan
+			if m.Items["X-GM-MSGID"] == nil && m.Items["X-GM-LABELS"] == nil {
+				continue
 			}
-			item.id = id
-			for _, label := range asList(m.Items["X-GM-LABELS"]) {
-				if strings.EqualFold(fmt.Sprint(label), "\\Inbox") {
-					item.inbox = true
-				}
-				l, e := utf7.Encoding.NewDecoder().String(strings.TrimPrefix(fmt.Sprint(label), "\\"))
-				if e != nil {
-					return e
-				}
-				item.labels = append(item.labels, l)
-			}
+			parseErr = item.setGmailMetadata(m)
 			delete(byUID, m.Uid)
+		}
+		if err := <-done; err != nil {
+			return err
+		}
+		if parseErr != nil {
+			return parseErr
 		}
 		if len(byUID) > 0 {
 			return errScan
 		}
+		processed += len(chunk)
+		progress.report("messages_processed", processed)
 	}
 	return nil
 }
-func asList(v any) []any { list, _ := v.([]any); return list }
+
+func (item *candidate) setGmailMetadata(m *legacy.Message) error {
+	id, err := legacy.ParseString(m.Items["X-GM-MSGID"])
+	if err != nil {
+		return errGmailMessageID
+	}
+	if _, err := strconv.ParseUint(id, 10, 64); err != nil {
+		return errGmailMessageID
+	}
+	labels, err := legacy.ParseStringList(m.Items["X-GM-LABELS"])
+	if err != nil {
+		return errGmailLabels
+	}
+	for i, label := range labels {
+		if strings.EqualFold(label, "\\Inbox") {
+			item.inbox = true
+		}
+		raw := strings.TrimPrefix(label, "\\")
+		decoded, err := utf7.Encoding.NewDecoder().String(raw)
+		if err != nil {
+			// Some responses contain plain UTF-8 or a literal ampersand.
+			// Preserve the label verbatim instead of dropping it from rules.
+			if !utf8.ValidString(raw) || strings.ContainsAny(raw, "\x00\r\n") {
+				return errGmailLabels
+			}
+			decoded = raw
+		}
+		labels[i] = decoded
+	}
+	item.id, item.labels = id, labels
+	return nil
+}
+
 func (p *imapProvider) Sync(ctx context.Context, st *scan) (string, error) {
+	st.progressLog.enter("list_folders")
+	st.progressLog.step("imap_list")
 	folders, err := p.Folders(ctx)
 	if err != nil {
 		return "", err
 	}
-	return "", p.syncFolders(ctx, st, folders, p.gmailMetadata)
+	return "", p.syncFolders(ctx, st, folders, dial)
 }
 
-func (p *imapProvider) syncFolders(ctx context.Context, st *scan, folders []string, gmailMetadata func(context.Context, string, uint32, []candidate) error) error {
+func (p *imapProvider) syncFolders(ctx context.Context, st *scan, folders []string, dialMetadata func(context.Context, model.Mailbox) (net.Conn, error)) error {
+	progress := st.progressLog
+	progress.enter("imap_scan", "folders", len(folders))
 	var queue []candidate
 	for _, folder := range folders {
+		progress.step("imap_select")
 		v, err := p.selectFolder(folder)
 		if err != nil {
 			return err
@@ -216,6 +272,7 @@ func (p *imapProvider) syncFolders(ctx context.Context, st *scan, folders []stri
 		if st.box.StartUTC != 0 {
 			criteria.Since = time.Unix(st.box.StartUTC, 0).UTC().Add(-24 * time.Hour)
 		}
+		progress.step("imap_search")
 		found, err := p.c.UIDSearch(criteria, nil).Wait()
 		if err != nil {
 			return err
@@ -230,6 +287,7 @@ func (p *imapProvider) syncFolders(ctx context.Context, st *scan, folders []stri
 			}
 			missing = append(missing, u)
 		}
+		progress.step("imap_fetch_dates")
 		for chunk := range slices.Chunk(missing, 500) {
 			list, e := p.c.Fetch(imap.UIDSetNum(chunk...), &imap.FetchOptions{UID: true, InternalDate: true}).Collect()
 			if e != nil {
@@ -249,15 +307,23 @@ func (p *imapProvider) syncFolders(ctx context.Context, st *scan, folders []stri
 				queue = append(queue, candidate{ref: ref, received: item.InternalDate.Unix(), id: encode(ref)})
 			}
 		}
-		if p.box.Provider == "gmail_imap" {
-			if err = gmailMetadata(ctx, folder, v, queue[first:]); err != nil {
+		if p.box.Provider == "gmail_imap" && len(queue) > first {
+			progress.step("imap_gmail_connect")
+			conn, err := dialMetadata(ctx, p.box)
+			if err != nil {
+				return err
+			}
+			if err = p.gmailMetadata(ctx, conn, queue[first:], progress); err != nil {
 				return err
 			}
 		}
 	}
 	slices.SortStableFunc(queue, func(a, b candidate) int { return int(b.received - a.received) })
-	for _, item := range queue {
+	progress.enter("fetch_messages", "messages_queued", len(queue))
+	for i, item := range queue {
+		progress.report("messages_processed", i)
 		if st.known[item.id] && st.load != nil && p.box.Provider == "gmail_imap" {
+			progress.step("load_message")
 			old, e := st.load(item.id)
 			if e != nil {
 				return e
@@ -274,6 +340,7 @@ func (p *imapProvider) syncFolders(ctx context.Context, st *scan, folders []stri
 					part.Ref = item.ref
 					old.Attachments[i].RemoteID = encode(part)
 				}
+				progress.step("publish_message")
 				if e = st.emit(old); e != nil {
 					return e
 				}
@@ -282,22 +349,25 @@ func (p *imapProvider) syncFolders(ctx context.Context, st *scan, folders []stri
 		}
 
 		if p.selected != item.ref.Folder {
+			progress.step("imap_select")
 			v, e := p.selectFolder(item.ref.Folder)
 			if e != nil {
 				return e
 			}
 			if v != item.ref.Validity {
-				return errScan
+				return errUIDValidity
 			}
 		}
-		m, e := p.read(item)
+		m, e := p.read(item, progress)
 		if e != nil {
 			return e
 		}
+		progress.step("publish_message")
 		if e = st.emit(m); e != nil {
 			return e
 		}
 	}
+	progress.step("")
 	return nil
 }
 func decoder(r io.Reader, enc string) io.Reader {
@@ -309,7 +379,8 @@ func decoder(r io.Reader, enc string) io.Reader {
 	}
 	return r
 }
-func (p *imapProvider) read(item candidate) (model.Message, error) {
+func (p *imapProvider) read(item candidate, progress *syncProgress) (model.Message, error) {
+	progress.step("imap_fetch_structure")
 	m := model.Message{RemoteID: item.id, ReceivedAt: item.received, Folders: item.folders(), Labels: item.labels}
 	set := imap.UIDSetNum(item.ref.UID)
 	meta, err := p.c.Fetch(set, &imap.FetchOptions{Envelope: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}).Collect()
@@ -363,6 +434,7 @@ func (p *imapProvider) read(item candidate) (model.Message, error) {
 			m.ParseError = true
 			return false
 		}
+		progress.step("imap_fetch_body")
 		section := &imap.FetchItemBodySection{Part: path, Peek: true}
 		cmd := p.c.Fetch(set, &imap.FetchOptions{BodySection: []*imap.FetchItemBodySection{section}})
 		var raw []byte

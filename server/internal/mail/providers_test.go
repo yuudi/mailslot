@@ -140,11 +140,12 @@ c2VjcmV0
 		t.Fatal("reused UID was not fetched in the new generation")
 	})
 	t.Run("Gmail labels", func(t *testing.T) {
-		const all = "Gmail All Mail"
+		const all = "[Gmail]/所有邮件"
 		if err := user.Create(all, nil); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := user.Append(all, strings.NewReader(strings.ReplaceAll(raw, "\n", "\r\n")), &imap.AppendOptions{Time: now}); err != nil {
+		appended, err := user.Append(all, strings.NewReader(strings.ReplaceAll(raw, "\n", "\r\n")), &imap.AppendOptions{Time: now})
+		if err != nil {
 			t.Fatal(err)
 		}
 		gmail := imapProvider{box: model.Mailbox{Provider: "gmail_imap", Scope: "all"}, c: c}
@@ -153,23 +154,22 @@ c2VjcmV0
 			publish: func(msg model.Message) error { stored[msg.RemoteID] = msg; return nil },
 			load:    func(key string) (model.Message, error) { return stored[key], nil },
 		}
+		const id = "18123456789012345678"
 		for _, inbox := range []bool{true, false} {
-			metadata := func(_ context.Context, _ string, _ uint32, items []candidate) error {
-				for i := range items {
-					items[i].id = "12345"
-					items[i].labels = []string{"Project"}
-					items[i].inbox = inbox
-					if inbox {
-						items[i].labels = append(items[i].labels, "Inbox")
-					}
-				}
-				return nil
+			labels := `"&XeVPXA-" "R&-D" "项目" "Sales & Support"`
+			want := []string{"工作", "R&D", "项目", "Sales & Support"}
+			if inbox {
+				labels += ` \Inbox`
+				want = append(want, "Inbox")
+			}
+			metadata := func(context.Context, model.Mailbox) (net.Conn, error) {
+				return gmailMetadataConn(t, appended.UIDValidity, "* 1 FETCH (UID 1 X-GM-MSGID "+id+" X-GM-LABELS ("+labels+"))\r\n"), nil
 			}
 			if err := gmail.syncFolders(t.Context(), &st, []string{all}, metadata); err != nil {
 				t.Fatal(err)
 			}
-			msg := stored["12345"]
-			if len(stored) != 1 || !st.seen["12345"] || !slices.Contains(msg.Labels, "Project") || slices.Contains(msg.Labels, "Inbox") != inbox || slices.Contains(msg.Folders, "Inbox") != inbox {
+			msg := stored[id]
+			if len(stored) != 1 || !st.seen[id] || !slices.Equal(msg.Labels, want) || strings.TrimSpace(msg.Text) != "hello" || slices.Contains(msg.Folders, "Inbox") != inbox {
 				t.Fatalf("incorrect Gmail membership after updating labels: %+v", msg)
 			}
 			st.known, st.seen = st.seen, map[string]bool{}
