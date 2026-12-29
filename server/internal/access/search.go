@@ -1,6 +1,7 @@
 package access
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
@@ -176,12 +177,14 @@ func (s *Service) message(id, ruleSet string) (model.Message, model.Mailbox, str
 	var m model.Message
 	var b model.Mailbox
 	var generation string
-	e := s.db.QueryRow("SELECT m.data,hex(v.generation) FROM messages m LEFT JOIN visibility v ON v.message_id=m.id AND v.rule_set_id=? WHERE m.id=?", ruleSet, id).Scan(&data, &generation)
+	e := s.db.QueryRow(`SELECT m.data,hex(v.generation),
+ b.id,b.address,b.provider,b.host,b.port,b.username,b.start_date,b.start_utc,b.scope,b.status,b.last_error,b.last_success,b.version,b.complete,b.identity,b.interval,b.cooldown
+ FROM messages m JOIN mailboxes b ON b.id=m.mailbox_id LEFT JOIN visibility v ON v.message_id=m.id AND v.rule_set_id=? WHERE m.id=?`, ruleSet, id).Scan(
+		&data, &generation,
+		&b.ID, &b.Address, &b.Provider, &b.Host, &b.Port, &b.Username, &b.StartDate, &b.StartUTC, &b.Scope, &b.Status, &b.LastError, &b.LastSuccess, &b.Version, &b.Complete, &b.Identity, &b.Interval, &b.Cooldown,
+	)
 	if e == nil {
 		e = json.Unmarshal(data, &m)
-	}
-	if e == nil {
-		b, e = model.Lookup(s.db, m.MailboxID)
 	}
 	return m, b, generation, e
 }
@@ -287,28 +290,142 @@ func (s *Service) boxes(ctx context.Context, p principal) (object, error) {
 	if err := s.refresh(ctx, p, ""); err != nil {
 		return nil, err
 	}
-	list := []object{}
+	var allowedBoxes string
+	if p.ruleSet.All {
+		canDisclose := p.ruleSet.Global.canDiscloseMailbox()
+		for _, ov := range p.ruleSet.Overrides {
+			if ov.canDiscloseMailbox() {
+				canDisclose = true
+				break
+			}
+		}
+		if !canDisclose {
+			return object{"mailboxes": []object{}}, nil
+		}
+	} else {
+		var ids []string
+		for _, id := range p.ruleSet.Mailboxes {
+			if p.ruleSet.rulesFor(id).canDiscloseMailbox() {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) == 0 {
+			return object{"mailboxes": []object{}}, nil
+		}
+		raw, _ := json.Marshal(ids)
+		allowedBoxes = string(raw)
+	}
+	// Aggregate already-indexed rows directly in SQL and only decode
+	// unindexed ("dirty") rows, all within a single WAL read snapshot.
+	boxFilter := ""
+	args := []any{p.ruleSet.ID, p.version}
+	if !p.ruleSet.All {
+		boxFilter = " AND m.mailbox_id IN (SELECT value FROM json_each(?3))"
+		args = append(args, allowedBoxes)
+	}
+	query := `WITH snap AS (
+ SELECT mailbox_version,max(floor,coalesce((SELECT max(seq) FROM message_changes),0)) AS change_seq
+ FROM change_state WHERE id=1
+),
+indexed AS (
+ SELECT m.mailbox_id,count(*) AS visible_count,max(m.received_at) AS latest_received_at
+ FROM visibility v
+ JOIN messages m ON m.id=v.message_id
+ JOIN mailboxes b ON b.id=m.mailbox_id
+ WHERE v.rule_set_id=?1 AND v.version=?2 AND v.mailbox_visible=1
+ AND b.status IN ('active','paused')` + boxFilter + `
+ GROUP BY m.mailbox_id
+)
+SELECT -1,snap.mailbox_version,snap.change_seq,'','','','',0,0,0,'',0,0,0,NULL FROM snap
+UNION ALL
+SELECT 0,snap.mailbox_version,snap.change_seq,
+ b.id,b.address,b.status,b.scope,b.start_utc,b.complete,b.last_success,b.last_error,b.interval,
+ i.visible_count,i.latest_received_at,NULL
+FROM indexed i JOIN mailboxes b ON b.id=i.mailbox_id CROSS JOIN snap
+UNION ALL
+SELECT 1,snap.mailbox_version,snap.change_seq,
+ b.id,b.address,b.status,b.scope,b.start_utc,b.complete,b.last_success,b.last_error,b.interval,
+ 0,m.received_at,m.data
+FROM visibility v
+JOIN messages m ON m.id=v.message_id
+JOIN mailboxes b ON b.id=m.mailbox_id
+CROSS JOIN snap
+WHERE v.rule_set_id=?1 AND v.action IS NULL
+AND b.status IN ('active','paused')` + boxFilter
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	type summary struct {
-		status object
+		box    model.Mailbox
 		count  int
+		latest int64
 	}
 	byMailbox := map[string]*summary{}
-	e := s.scan(ctx, &p, messageFilter{}, func(m model.Message, b model.Mailbox, gen string) bool {
+	addSummary := func(b model.Mailbox, count int, latest int64) {
+		entry := byMailbox[b.ID]
+		if entry == nil {
+			byMailbox[b.ID] = &summary{box: b, count: count, latest: latest}
+			return
+		}
+		entry.count += count
+		if latest > entry.latest {
+			entry.latest = latest
+		}
+	}
+	for rows.Next() {
+		var kind, count int
+		var mailboxVersion, changeSeq, latest int64
+		var b model.Mailbox
+		var data []byte
+		if err = rows.Scan(&kind, &mailboxVersion, &changeSeq,
+			&b.ID, &b.Address, &b.Status, &b.Scope, &b.StartUTC, &b.Complete, &b.LastSuccess, &b.LastError, &b.Interval,
+			&count, &latest, &data); err != nil {
+			return nil, err
+		}
+		if kind == -1 {
+			if p.snapshot != nil {
+				*p.snapshot = snapshotGuard{active: true, mailboxVersion: mailboxVersion, changeSeq: changeSeq}
+			}
+			continue
+		}
+		if kind == 0 {
+			addSummary(b, count, latest)
+			continue
+		}
+		if !p.ruleSet.rulesFor(b.ID).canDiscloseMailbox() {
+			continue
+		}
+		var m model.Message
+		if err = json.Unmarshal(data, &m); err != nil {
+			return nil, err
+		}
 		// A visible timestamp without a disclosed mailbox must not contribute
 		// to either aggregate, even if other messages disclose this mailbox.
 		if active(m, b) && p.ruleSet.decide(m, b, nil).shows("mailbox") {
-			p.reads[m.ID] = gen
-			box := byMailbox[b.ID]
-			if box == nil {
-				box = &summary{status: status(b)}
-				byMailbox[b.ID] = box
-				box.status["latest_received_at"] = date(m.ReceivedAt)
-				list = append(list, box.status)
-			}
-			box.count++
-			box.status["visible_count"] = box.count
+			addSummary(b, 1, m.ReceivedAt)
 		}
-		return true
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	ordered := make([]*summary, 0, len(byMailbox))
+	for _, entry := range byMailbox {
+		ordered = append(ordered, entry)
+	}
+	slices.SortFunc(ordered, func(a, b *summary) int {
+		if c := cmp.Compare(b.latest, a.latest); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.box.ID, a.box.ID)
 	})
-	return object{"mailboxes": list}, e
+	list := make([]object, 0, len(ordered))
+	for _, entry := range ordered {
+		item := status(entry.box)
+		item["visible_count"] = entry.count
+		item["latest_received_at"] = date(entry.latest)
+		list = append(list, item)
+	}
+	return object{"mailboxes": list}, nil
 }

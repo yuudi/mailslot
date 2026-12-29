@@ -59,7 +59,12 @@ type Service struct {
 	oauthMu    sync.Mutex
 	pending    map[string]authorization
 	devices    map[string]deviceAttempt
-	locks      sync.Map
+	locksMu    sync.Mutex
+	locks      map[string]*lockEntry
+}
+type lockEntry struct {
+	mu   sync.Mutex
+	refs int
 }
 type job struct {
 	done     chan struct{}
@@ -84,7 +89,7 @@ func New(db *sql.DB, v model.Vault, dir, baseURL string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{db: db, vault: v, dir: dir, base: baseURL, jobs: make(map[string]*job), downloads: make(map[string]map[string]transfer), pending: make(map[string]authorization), devices: make(map[string]deviceAttempt), client: &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	s := &Service{db: db, vault: v, dir: dir, base: baseURL, jobs: make(map[string]*job), downloads: make(map[string]map[string]transfer), pending: make(map[string]authorization), devices: make(map[string]deviceAttempt), locks: make(map[string]*lockEntry), client: &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	s.auth = connector{s}
 	return s, nil
 }

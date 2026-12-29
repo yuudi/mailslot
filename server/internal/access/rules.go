@@ -221,6 +221,13 @@ func (rs RuleGroup) canRead() bool {
 	return slices.ContainsFunc(rs.Rules, func(rule Rule) bool { return rule.Enabled && rule.Action.Kind != "deny" })
 }
 
+func (rs RuleGroup) canDiscloseMailbox() bool {
+	if rs.Default.shows("mailbox") {
+		return true
+	}
+	return slices.ContainsFunc(rs.Rules, func(rule Rule) bool { return rule.Enabled && rule.Action.shows("mailbox") })
+}
+
 func (r RuleSet) decide(m model.Message, b model.Mailbox, trace *[]object) Action {
 	rs := r.rulesFor(b.ID)
 	for _, rule := range rs.Rules {

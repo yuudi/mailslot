@@ -63,6 +63,13 @@ func TestPublish(t *testing.T) {
 		if e := json.Unmarshal([]byte(raw), &msg); e != nil {
 			t.Fatal(e)
 		}
+		var fields map[string]any
+		if e := json.Unmarshal([]byte(raw), &fields); e != nil {
+			t.Fatal(e)
+		}
+		if _, exists := fields["raw"]; exists {
+			t.Fatalf("unexpected raw field in stored message: %s", raw)
+		}
 		return msg
 	}
 	check := func(q string, want int) {

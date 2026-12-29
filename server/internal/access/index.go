@@ -21,25 +21,30 @@ CREATE TABLE IF NOT EXISTS visibility(
  version INTEGER NOT NULL,
  generation BLOB NOT NULL DEFAULT (randomblob(16)),
  action TEXT,
+ mailbox_visible INTEGER,
  PRIMARY KEY(rule_set_id,message_id)
 );
 CREATE INDEX IF NOT EXISTS visibility_dirty ON visibility(rule_set_id,message_id) WHERE action IS NULL;
 CREATE INDEX IF NOT EXISTS visibility_message ON visibility(message_id);
+CREATE INDEX IF NOT EXISTS visibility_mailbox ON visibility(rule_set_id,version,message_id) WHERE mailbox_visible=1;
 CREATE TRIGGER IF NOT EXISTS visibility_new_rule_set AFTER INSERT ON rule_sets BEGIN
  INSERT INTO visibility(rule_set_id,message_id,version) SELECT new.id,id,new.version FROM messages;
 END;
 CREATE TRIGGER IF NOT EXISTS visibility_edit_rule_set AFTER UPDATE ON rule_sets BEGIN
- UPDATE visibility SET version=new.version,action=NULL,generation=randomblob(16) WHERE rule_set_id=new.id;
+ UPDATE visibility SET version=new.version,action=NULL,mailbox_visible=NULL,generation=randomblob(16) WHERE rule_set_id=new.id;
 END;
 CREATE TRIGGER IF NOT EXISTS visibility_new_message AFTER INSERT ON messages BEGIN
  INSERT INTO visibility(rule_set_id,message_id,version) SELECT id,new.id,version FROM rule_sets;
 END;
 CREATE TRIGGER IF NOT EXISTS visibility_edit_message AFTER UPDATE ON messages BEGIN
- UPDATE visibility SET action=NULL,generation=randomblob(16) WHERE message_id=new.id;
+ UPDATE visibility SET action=NULL,mailbox_visible=NULL,generation=randomblob(16) WHERE message_id=new.id;
 END;
-CREATE TRIGGER IF NOT EXISTS visibility_edit_address AFTER UPDATE OF address ON mailboxes WHEN old.address<>new.address BEGIN
- UPDATE visibility SET action=NULL,generation=randomblob(16) WHERE message_id IN (SELECT id FROM messages WHERE mailbox_id=new.id);
+CREATE TRIGGER IF NOT EXISTS visibility_edit_mailbox AFTER UPDATE OF address,scope,start_utc ON mailboxes
+ WHEN old.address<>new.address OR old.scope<>new.scope OR old.start_utc<>new.start_utc
+BEGIN
+ UPDATE visibility SET action=NULL,mailbox_visible=NULL,generation=randomblob(16) WHERE message_id IN (SELECT id FROM messages WHERE mailbox_id=new.id);
 END;
+INSERT OR IGNORE INTO visibility(rule_set_id,message_id,version) SELECT r.id,m.id,r.version FROM rule_sets r CROSS JOIN messages m;
 `
 
 func Run(ctx context.Context, db *sql.DB) {
@@ -69,7 +74,7 @@ func Run(ctx context.Context, db *sql.DB) {
 }
 
 func indexBatch(ctx context.Context, db *sql.DB) (int, error) {
-	rows, err := db.QueryContext(ctx, `SELECT v.rule_set_id,v.generation,r.data,m.data,b.address
+	rows, err := db.QueryContext(ctx, `SELECT v.rule_set_id,v.generation,r.data,m.data,b.address,b.scope,b.start_utc
  FROM visibility v JOIN rule_sets r ON r.id=v.rule_set_id JOIN messages m ON m.id=v.message_id
  JOIN mailboxes b ON b.id=m.mailbox_id
  WHERE v.action IS NULL ORDER BY v.rule_set_id,v.message_id LIMIT 64`)
@@ -79,6 +84,7 @@ func indexBatch(ctx context.Context, db *sql.DB) (int, error) {
 	defer rows.Close()
 	type result struct {
 		ruleSet, id, kind string
+		mailboxVisible    int
 		generation        []byte
 	}
 	var batch []result
@@ -88,7 +94,7 @@ func indexBatch(ctx context.Context, db *sql.DB) (int, error) {
 		var ruleSetData, messageData []byte
 		var m model.Message
 		var b model.Mailbox
-		if err = rows.Scan(&v.ruleSet, &v.generation, &ruleSetData, &messageData, &b.Address); err != nil {
+		if err = rows.Scan(&v.ruleSet, &v.generation, &ruleSetData, &messageData, &b.Address, &b.Scope, &b.StartUTC); err != nil {
 			return 0, err
 		}
 		if ruleSet.ID != v.ruleSet {
@@ -105,7 +111,11 @@ func indexBatch(ctx context.Context, db *sql.DB) (int, error) {
 		}
 		b.ID = m.MailboxID
 		v.id = m.ID
-		v.kind = ruleSet.decide(m, b, nil).Kind
+		action := ruleSet.decide(m, b, nil)
+		v.kind = action.Kind
+		if action.shows("mailbox") && model.InScope(b, m) {
+			v.mailboxVisible = 1
+		}
 		batch = append(batch, v)
 	}
 	if err = rows.Err(); err != nil || len(batch) == 0 {
@@ -116,13 +126,13 @@ func indexBatch(ctx context.Context, db *sql.DB) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.PrepareContext(ctx, "UPDATE visibility SET action=? WHERE rule_set_id=? AND message_id=? AND generation=?")
+	stmt, err := tx.PrepareContext(ctx, "UPDATE visibility SET action=?,mailbox_visible=? WHERE rule_set_id=? AND message_id=? AND generation=?")
 	if err != nil {
 		return 0, err
 	}
 	defer stmt.Close()
 	for _, v := range batch {
-		if _, err = stmt.ExecContext(ctx, v.kind, v.ruleSet, v.id, v.generation); err != nil {
+		if _, err = stmt.ExecContext(ctx, v.kind, v.mailboxVisible, v.ruleSet, v.id, v.generation); err != nil {
 			return 0, err
 		}
 	}

@@ -32,7 +32,7 @@ const searchContent = `concat_ws(char(10),data->>'subject',data->>'from',
  (SELECT group_concat(value,char(10)) FROM json_each(data,'$.cc')),
  data->>'text',(SELECT group_concat(value->>'name',char(10)) FROM json_each(data,'$.attachments')))`
 
-const schemaVersion = 4
+const schemaVersion = 5
 
 const schema = `
 CREATE TABLE metadata(key TEXT PRIMARY KEY, value BLOB NOT NULL);

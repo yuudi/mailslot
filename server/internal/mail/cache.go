@@ -184,9 +184,8 @@ func (s *Service) OpenAttachment(ctx context.Context, m model.Message, a model.A
 		return nil, 0, model.ErrAttachmentUnavailable
 	}
 	// Serialize cache lookup and downloads for this attachment.
-	lock := s.lock("file:" + a.ID)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := s.lock("file:" + a.ID)
+	defer unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
@@ -296,13 +295,24 @@ func (s *Service) evict(limit int64) {
 	if rows.Err() != nil {
 		return
 	}
-	for _, id := range ids {
-		r, e := s.db.Exec("DELETE FROM mail_files WHERE id=? AND id IN (SELECT f.id"+filesJoin+" WHERE b.status!='archived')", id)
-		if e == nil {
-			if n, _ := r.RowsAffected(); n == 1 {
-				os.Remove(filepath.Join(s.dir, "attachments", id))
-			}
+	rows.Close()
+	if len(ids) == 0 {
+		return
+	}
+	deleted, e := s.db.Query("DELETE FROM mail_files WHERE id IN (SELECT value FROM json_each(?)) AND id IN (SELECT f.id"+filesJoin+" WHERE b.status!='archived') RETURNING id", encode(ids))
+	if e != nil {
+		return
+	}
+	var removed []string
+	for deleted.Next() {
+		var id string
+		if deleted.Scan(&id) == nil {
+			removed = append(removed, id)
 		}
+	}
+	deleted.Close()
+	for _, id := range removed {
+		os.Remove(filepath.Join(s.dir, "attachments", id))
 	}
 }
 func (s *Service) cleanup(clear bool) {
@@ -318,12 +328,31 @@ func (s *Service) cleanup(clear bool) {
 			s.evict(cfg.MaxCache)
 		}
 	}
+	rows, e := s.db.Query("SELECT id FROM mail_files")
+	if e != nil {
+		return
+	}
+	tracked := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) != nil {
+			rows.Close()
+			return
+		}
+		tracked[id] = struct{}{}
+	}
+	if rows.Err() != nil {
+		rows.Close()
+		return
+	}
+	rows.Close()
 	dir := filepath.Join(s.dir, "attachments")
 	files, _ := os.ReadDir(dir)
 	for _, f := range files {
-		var one int
-		if !f.IsDir() && s.db.QueryRow("SELECT 1 FROM mail_files WHERE id=?", f.Name()).Scan(&one) == sql.ErrNoRows {
-			os.Remove(filepath.Join(dir, f.Name()))
+		if !f.IsDir() {
+			if _, ok := tracked[f.Name()]; !ok {
+				os.Remove(filepath.Join(dir, f.Name()))
+			}
 		}
 	}
 }

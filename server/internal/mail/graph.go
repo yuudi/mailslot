@@ -121,9 +121,9 @@ func (p *cloud) graphRead(ctx context.Context, st *scan, id string) error {
 		m.CC = append(m.CC, a.EmailAddress.Address)
 	}
 	if strings.EqualFold(g.Body.ContentType, "html") {
-		m.HTML = g.Body.Content
+		appendBody(&m, "text/html", g.Body.Content)
 	} else {
-		m.Text = g.Body.Content
+		appendBody(&m, "text/plain", g.Body.Content)
 	}
 	// hasAttachments omits inline parts. Always ask for metadata, never contentBytes.
 	for path := graph + "messages/" + url.PathEscape(g.ID) + "/attachments?$select=id,name,size,contentType"; path != ""; {

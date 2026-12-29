@@ -89,3 +89,113 @@ func TestMailboxAggregatesOnlyDisclosedMessages(t *testing.T) {
 		t.Fatal(boxes)
 	}
 }
+
+func TestListMailboxesIndexedAndInFlightRevocation(t *testing.T) {
+	x := setup(t)
+	if _, err := x.s.db.Exec("INSERT INTO mailboxes(id,address,provider,scope,start_utc) VALUES('box2','two@example.org','imap','inbox',10)"); err != nil {
+		t.Fatal(err)
+	}
+	b2, err := model.Lookup(x.s.db, "box2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.api("PUT", "/api/rule-sets/default", RuleSet{
+		Name: "Default", All: true,
+		Global: RuleGroup{
+			Rules: []Rule{
+				{Enabled: true, Mode: "and", Conditions: []Condition{{Field: "subject", Op: "exact", Value: "no-box"}}, Action: Action{Kind: "partial"}},
+				{Enabled: true, Mode: "and", Conditions: []Condition{{Field: "subject", Op: "exact", Value: "denied"}}, Action: deny},
+			},
+			Default: Action{Kind: "allow"},
+		},
+	})
+	x.put(model.Message{RemoteID: "m1", Subject: "ok", ReceivedAt: 20})
+	x.put(model.Message{RemoteID: "m2", Subject: "no-box", ReceivedAt: 30})
+	x.put(model.Message{RemoteID: "m3", Subject: "denied", ReceivedAt: 40})
+	if err := model.Publish(x.s.db, b2, model.Message{RemoteID: "b2-in", Subject: "ok", Folders: []string{"Inbox"}, ReceivedAt: 25}); err != nil {
+		t.Fatal(err)
+	}
+	// Out-of-scope message inserted directly to verify indexBatch + list_mailboxes honor mailbox scope.
+	if _, err := x.s.db.Exec(`INSERT INTO messages(id,mailbox_id,remote_id,received_at,data) VALUES('oos','box2','oos',50,'{"id":"oos","mailbox_id":"box2","remote_id":"oos","subject":"ok","folders":["Archive"],"received_at":50}')`); err != nil {
+		t.Fatal(err)
+	}
+
+	assertResult := func(stage string) {
+		t.Helper()
+		boxes := x.call("list_mailboxes", object{})["mailboxes"].([]any)
+		if len(boxes) != 2 {
+			t.Fatalf("%s: expected 2 boxes, got %v", stage, boxes)
+		}
+		first, second := boxes[0].(object), boxes[1].(object)
+		if first["id"] != "box2" || first["visible_count"] != float64(1) || first["latest_received_at"] != date(25) {
+			t.Fatalf("%s: first=%v", stage, first)
+		}
+		if second["id"] != "box" || second["visible_count"] != float64(1) || second["latest_received_at"] != date(20) {
+			t.Fatalf("%s: second=%v", stage, second)
+		}
+	}
+
+	// Unindexed
+	assertResult("unindexed")
+
+	// Partially indexed (index everything, then mark one message dirty)
+	if n, err := indexBatch(t.Context(), x.s.db); err != nil || n != 5 {
+		t.Fatalf("indexBatch = %d, %v", n, err)
+	}
+	assertResult("fully-indexed")
+
+	if _, err := x.s.db.Exec("UPDATE visibility SET action=NULL,mailbox_visible=NULL WHERE message_id IN (SELECT id FROM messages WHERE remote_id='m1')"); err != nil {
+		t.Fatal(err)
+	}
+	assertResult("partially-indexed")
+
+	// Changing mailbox scope invalidates cached mailbox_visible immediately.
+	if _, err := x.s.db.Exec("UPDATE mailboxes SET scope='all' WHERE id='box2'"); err != nil {
+		t.Fatal(err)
+	}
+	boxes := x.call("list_mailboxes", object{})["mailboxes"].([]any)
+	if boxes[0].(object)["id"] != "box2" || boxes[0].(object)["visible_count"] != float64(2) || boxes[0].(object)["latest_received_at"] != date(50) {
+		t.Fatalf("after scope widening: %v", boxes)
+	}
+
+	// In-flight revocation must reject stale list_mailboxes snapshots without O(N) p.reads.
+	for _, mutation := range []string{
+		"UPDATE mailboxes SET status='archived' WHERE id='box'",
+		"UPDATE mailboxes SET scope='inbox' WHERE id='box'",
+		"UPDATE mailboxes SET start_utc=999 WHERE id='box'",
+		"DELETE FROM messages WHERE remote_id='m1'",
+		"UPDATE messages SET data=json_set(data,'$.subject','edited') WHERE remote_id='m1'",
+		"UPDATE rule_sets SET version=version+1 WHERE id='default'",
+		"UPDATE tokens SET revoked=1",
+	} {
+		t.Run(mutation, func(t *testing.T) {
+			fx := setup(t)
+			fx.set(Action{Kind: "allow"})
+			fx.put(model.Message{RemoteID: "m1", Subject: "ok", ReceivedAt: 10})
+			if _, err := indexBatch(t.Context(), fx.s.db); err != nil {
+				t.Fatal(err)
+			}
+			p, err := fx.s.authenticate(t.Context(), fx.token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.reads = map[string]string{}
+			p.snapshot = &snapshotGuard{}
+			if _, err := fx.s.boxes(t.Context(), p); err != nil {
+				t.Fatal(err)
+			}
+			if len(p.reads) != 0 || !p.snapshot.active {
+				t.Fatalf("expected O(1) snapshot guard, got reads=%d active=%v", len(p.reads), p.snapshot.active)
+			}
+			if !fx.s.valid(t.Context(), p) {
+				t.Fatal("snapshot should be valid before mutation")
+			}
+			if _, err := fx.s.db.Exec(mutation); err != nil {
+				t.Fatal(err)
+			}
+			if fx.s.valid(t.Context(), p) {
+				t.Fatal("stale list_mailboxes response survived mutation")
+			}
+		})
+	}
+}

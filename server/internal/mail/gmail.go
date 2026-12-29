@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -72,30 +73,48 @@ func (p *cloud) parsePart(ctx context.Context, m *model.Message, part *gmailPart
 		m.Attachments = append(m.Attachments, model.Attachment{RemoteID: key, Name: part.Filename, Type: kind, Size: part.Body.Size})
 		return nil
 	}
+	remaining := remainingBodyBudget(m)
+	if remaining == 0 {
+		m.ParseError = true
+		return nil
+	}
 	var data []byte
 	var e error
 	if key != "" {
-		var buf strings.Builder
-		if e = p.Download(ctx, m.RemoteID, key, &buf); e != nil {
+		if part.Body.Size > remaining {
+			m.ParseError = true
+			return nil
+		}
+		var buf bytes.Buffer
+		if e = p.Download(ctx, m.RemoteID, key, &bounded{w: &buf, remaining: remaining}); e != nil {
+			if errors.Is(e, model.ErrAttachmentUnavailable) {
+				m.ParseError = true
+				return nil
+			}
 			return e
 		}
-		data = []byte(buf.String())
+		data = buf.Bytes()
 	} else {
-		data, e = base64.RawURLEncoding.DecodeString(strings.TrimRight(part.Body.Data, "="))
+		trimmed := strings.TrimRight(part.Body.Data, "=")
+		if int64(base64.RawURLEncoding.DecodedLen(len(trimmed))) > remaining {
+			m.ParseError = true
+			return nil
+		}
+		data, e = base64.RawURLEncoding.DecodeString(trimmed)
 	}
-	if e != nil {
+	if e != nil || int64(len(data)) > remaining {
 		m.ParseError = true
 		return nil
 	}
 	_, params, _ := mime.ParseMediaType(h.Get("Content-Type"))
 	if cs := params["charset"]; cs != "" && !strings.EqualFold(cs, "utf-8") {
-		r, e := charset.Reader(cs, strings.NewReader(string(data)))
+		r, e := charset.Reader(cs, bytes.NewReader(data))
 		if e != nil {
 			m.ParseError = true
 			return nil
 		}
-		data, e = io.ReadAll(r)
-		if e != nil {
+		data, e = io.ReadAll(io.LimitReader(r, remaining+1))
+		if e != nil || int64(len(data)) > remaining {
 			m.ParseError = true
 			return nil
 		}

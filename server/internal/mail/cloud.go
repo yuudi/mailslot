@@ -19,6 +19,15 @@ const userInfo = "https://openidconnect.googleapis.com/v1/userinfo"
 const gmail = "https://gmail.googleapis.com/gmail/v1/users/me/"
 const graph = "https://graph.microsoft.com/v1.0/me/"
 
+// Bound decoded message bodies and provider JSON responses during sync to
+// prevent OOM from oversized emails. Oversized bodies mark ParseError so
+// content-based access rules fail closed.
+var (
+	maxBodyBytes         int64 = 10 << 20
+	maxRawBodyBytes      int64 = 32 << 20
+	maxCloudResponseSize int64 = 96 << 20
+)
+
 type cloud struct {
 	box     model.Mailbox
 	client  *http.Client
@@ -37,7 +46,18 @@ func (p *cloud) get(ctx context.Context, path string, result any) error {
 			_, err := io.Copy(w, resp.Body)
 			return err
 		}
-		return json.NewDecoder(resp.Body).Decode(result)
+		if resp.ContentLength > maxCloudResponseSize {
+			return errScan
+		}
+		body := http.MaxBytesReader(nil, resp.Body, maxCloudResponseSize)
+		if err := json.NewDecoder(body).Decode(result); err != nil {
+			var limit *http.MaxBytesError
+			if errors.As(err, &limit) {
+				return errScan
+			}
+			return err
+		}
+		return nil
 	})
 }
 
@@ -159,7 +179,19 @@ func (p *cloud) Download(ctx context.Context, id, key string, w io.Writer) error
 		return decodeGmailAttachment(w, resp.Body)
 	})
 }
+func remainingBodyBudget(m *model.Message) int64 {
+	used := int64(len(m.Text) + len(m.HTML))
+	if used >= maxBodyBytes {
+		return 0
+	}
+	return maxBodyBytes - used
+}
+
 func appendBody(m *model.Message, kind, data string) {
+	if int64(len(data)) > remainingBodyBudget(m) {
+		m.ParseError = true
+		return
+	}
 	if kind == "text/html" {
 		if m.HTML != "" {
 			m.HTML += "\n"
@@ -173,9 +205,7 @@ func appendBody(m *model.Message, kind, data string) {
 	}
 }
 func normalize(m *model.Message) {
-	m.Raw = m.Text
 	if m.HTML != "" && m.Text == "" {
-		m.Raw = m.HTML
 		doc, e := html.Parse(strings.NewReader(m.HTML))
 		if e != nil {
 			m.ParseError = true

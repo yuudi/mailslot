@@ -40,7 +40,6 @@ type Message struct {
 	From        string       `json:"from"`
 	Text        string       `json:"text"`
 	HTML        string       `json:"html"`
-	Raw         string       `json:"raw"`
 	To          []string     `json:"to"`
 	CC          []string     `json:"cc"`
 	Folders     []string     `json:"folders"`

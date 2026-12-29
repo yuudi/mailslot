@@ -25,12 +25,19 @@ var (
 	unauthorized   = errors.New("unauthorized")
 )
 
+type snapshotGuard struct {
+	active         bool
+	mailboxVersion int64
+	changeSeq      int64
+}
+
 type principal struct {
 	id, name       string
 	digest         [32]byte
 	epoch, version int64
 	ruleSet        RuleSet
 	reads          map[string]string
+	snapshot       *snapshotGuard
 }
 type identity struct{}
 
@@ -53,21 +60,35 @@ func (s *Service) valid(ctx context.Context, p principal) bool {
 	// If a mailbox was archived, a message changed or was deleted, or a
 	// rule set was edited during rendering, none of the old result can escape.
 	var ok int
-	reads, _ := json.Marshal(p.reads)
-	return s.db.QueryRowContext(ctx, `SELECT 1 FROM tokens t JOIN rule_sets r ON t.rule_set_id=r.id
- WHERE t.id=? AND t.digest=? AND t.epoch=? AND r.version=? AND t.revoked=0 AND (t.expires_at=0 OR t.expires_at>unixepoch())
- AND NOT EXISTS (
+	query := `SELECT 1 FROM tokens t JOIN rule_sets r ON t.rule_set_id=r.id
+ WHERE t.id=? AND t.digest=? AND t.epoch=? AND r.version=? AND t.revoked=0 AND (t.expires_at=0 OR t.expires_at>unixepoch())`
+	args := []any{p.id, p.digest[:], p.epoch, p.version}
+	if len(p.reads) > 0 {
+		reads, _ := json.Marshal(p.reads)
+		query += ` AND NOT EXISTS (
  SELECT 1 FROM json_each(?) j WHERE NOT EXISTS (
  SELECT 1 FROM visibility v JOIN messages m ON m.id=v.message_id JOIN mailboxes b ON b.id=m.mailbox_id
  WHERE v.rule_set_id=r.id AND v.version=r.version AND v.message_id=j.key AND hex(v.generation)=j.value
  AND b.status IN ('active','paused')
- ))`, p.id, p.digest[:], p.epoch, p.version, string(reads)).Scan(&ok) == nil
+ ))`
+		args = append(args, string(reads))
+	}
+	if p.snapshot != nil && p.snapshot.active {
+		query += ` AND EXISTS (
+ SELECT 1 FROM change_state cs
+ WHERE cs.id=1 AND cs.mailbox_version=?
+ AND max(cs.floor,coalesce((SELECT max(seq) FROM message_changes),0))=?
+ )`
+		args = append(args, p.snapshot.mailboxVersion, p.snapshot.changeSeq)
+	}
+	return s.db.QueryRowContext(ctx, query, args...).Scan(&ok) == nil
 }
 func add[I any](srv *mcp.Server, s *Service, name, description string, run func(context.Context, principal, I) (object, error)) {
 	mcp.AddTool(srv, &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in I) (*mcp.CallToolResult, object, error) {
 			p, ok := ctx.Value(identity{}).(principal)
 			p.reads = make(map[string]string)
+			p.snapshot = &snapshotGuard{}
 			if !ok || !s.valid(ctx, p) {
 				return nil, nil, unauthorized
 			}

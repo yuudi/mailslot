@@ -358,17 +358,45 @@ func (p *imapProvider) read(item candidate) (model.Message, error) {
 			m.Attachments = append(m.Attachments, model.Attachment{RemoteID: encode(mailPart{item.ref, path, leaf.Encoding}), Name: name, Type: leaf.MediaType(), Size: size})
 			return false
 		}
-		section := &imap.FetchItemBodySection{Part: path, Peek: true}
-		bodies, e := p.c.Fetch(set, &imap.FetchOptions{BodySection: []*imap.FetchItemBodySection{section}}).Collect()
-		if e != nil {
-			err = e
+		remaining := remainingBodyBudget(&m)
+		if remaining == 0 || int64(leaf.Size) > maxRawBodyBytes {
+			m.ParseError = true
 			return false
 		}
-		if len(bodies) != 1 || len(bodies[0].BodySection) == 0 {
+		section := &imap.FetchItemBodySection{Part: path, Peek: true}
+		cmd := p.c.Fetch(set, &imap.FetchOptions{BodySection: []*imap.FetchItemBodySection{section}})
+		var raw []byte
+		var foundBody bool
+		var readErr error
+		for msg := cmd.Next(); msg != nil; msg = cmd.Next() {
+			for data := msg.Next(); data != nil; data = msg.Next() {
+				if body, ok := data.(imapclient.FetchItemDataBodySection); ok && body.Literal != nil {
+					raw, readErr = io.ReadAll(io.LimitReader(body.Literal, maxRawBodyBytes+1))
+					foundBody = true
+					break
+				}
+			}
+			if foundBody {
+				break
+			}
+		}
+		closeErr := cmd.Close()
+		if readErr != nil {
+			err = readErr
+			return false
+		}
+		if closeErr != nil {
+			err = closeErr
+			return false
+		}
+		if !foundBody {
 			err = errScan
 			return false
 		}
-		raw := bodies[0].FindBodySection(section)
+		if int64(len(raw)) > maxRawBodyBytes {
+			m.ParseError = true
+			return false
+		}
 		header := message.Header{}
 		header.SetContentType(leaf.MediaType(), leaf.Params)
 		header.Set("Content-Transfer-Encoding", leaf.Encoding)
@@ -377,8 +405,8 @@ func (p *imapProvider) read(item candidate) (model.Message, error) {
 			m.ParseError = true
 			return false
 		}
-		decoded, e := io.ReadAll(entity.Body)
-		if e != nil {
+		decoded, e := io.ReadAll(io.LimitReader(entity.Body, remaining+1))
+		if e != nil || int64(len(decoded)) > remaining {
 			m.ParseError = true
 			return false
 		}

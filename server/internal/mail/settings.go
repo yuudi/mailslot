@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
-	"sync"
 )
 
 // Set by the build for the public Microsoft device-code application.
@@ -38,9 +37,26 @@ type settings struct {
 	Microsoft     application `json:"microsoft"`
 }
 
-func (s *Service) lock(name string) *sync.Mutex {
-	l, _ := s.locks.LoadOrStore(name, &sync.Mutex{})
-	return l.(*sync.Mutex)
+func (s *Service) lock(name string) func() {
+	s.locksMu.Lock()
+	e := s.locks[name]
+	if e == nil {
+		e = &lockEntry{}
+		s.locks[name] = e
+	}
+	e.refs++
+	s.locksMu.Unlock()
+
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		s.locksMu.Lock()
+		e.refs--
+		if e.refs == 0 {
+			delete(s.locks, name)
+		}
+		s.locksMu.Unlock()
+	}
 }
 func (s *Service) settings() (settings, error) {
 	cfg := settings{MaxAttachment: 25 << 20, MaxCache: 5 << 30, Microsoft: application{Device: true}}

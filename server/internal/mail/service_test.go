@@ -6,16 +6,22 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/emersion/go-imap/v2/imapserver"
+	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 	"github.com/yuudi/mailslot/server/internal/model"
 	"golang.org/x/oauth2"
 )
@@ -696,4 +702,141 @@ func TestResume(t *testing.T) {
 	if e := resumed.loadProgress(s.db); e != nil || len(resumed.resume) != 0 {
 		t.Fatal("old generation reused", e)
 	}
+}
+
+func TestKeyedLockCleanup(t *testing.T) {
+	s := service(t)
+	var wg sync.WaitGroup
+	var active atomic.Int32
+	for i := range 20 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			unlock := s.lock("file:shared")
+			if active.Add(1) != 1 {
+				t.Error("concurrent holders on same key")
+			}
+			time.Sleep(time.Millisecond)
+			active.Add(-1)
+			unlock()
+
+			other := s.lock("file:unique-" + string(rune('a'+i)))
+			other()
+		}(i)
+	}
+	wg.Wait()
+	s.locksMu.Lock()
+	remaining := len(s.locks)
+	s.locksMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected 0 retained locks, got %d", remaining)
+	}
+}
+
+func TestOversizedBodiesFailClosed(t *testing.T) {
+	origBody, origRaw := maxBodyBytes, maxRawBodyBytes
+	maxBodyBytes, maxRawBodyBytes = 64, 128
+	t.Cleanup(func() {
+		maxBodyBytes, maxRawBodyBytes = origBody, origRaw
+	})
+
+	t.Run("gmail inline and external", func(t *testing.T) {
+		box := model.Mailbox{ID: "m", Provider: "gmail", Scope: "all"}
+		inline := base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("a", 80)))
+		external := base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("b", 80)))
+		var fetchedExternal bool
+		client := &http.Client{Transport: transport(func(r *http.Request) (string, int) {
+			switch r.URL.Path {
+			case "/gmail/v1/users/me/messages/inline":
+				return `{"id":"inline","internalDate":"1000","labelIds":["INBOX"],"payload":{"mimeType":"text/plain","headers":[{"name":"From","value":"a@example.org"}],"body":{"data":"` + inline + `"}}}`, 200
+			case "/gmail/v1/users/me/messages/ext":
+				return `{"id":"ext","internalDate":"1000","labelIds":["INBOX"],"payload":{"mimeType":"text/plain","headers":[{"name":"From","value":"a@example.org"}],"body":{"attachmentId":"att1","size":0}}}`, 200
+			case "/gmail/v1/users/me/messages/ext/attachments/att1":
+				fetchedExternal = true
+				return `{"size":80,"data":"` + external + `"}`, 200
+			default:
+				return "", 404
+			}
+		})}
+		p := cloud{box: box, client: client, names: map[string]string{"INBOX": "Inbox"}, token: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "at"})}
+		for _, id := range []string{"inline", "ext"} {
+			var got model.Message
+			st := scan{box: box, seen: map[string]bool{}, publish: func(m model.Message) error { got = m; return nil }}
+			if err := p.gmailRead(t.Context(), &st, id); err != nil {
+				t.Fatalf("%s: %v", id, err)
+			}
+			if !got.ParseError || got.Text != "" || got.HTML != "" {
+				t.Fatalf("%s: expected ParseError with empty body, got %+v", id, got)
+			}
+		}
+		if !fetchedExternal {
+			t.Fatal("expected external attachment body read attempt")
+		}
+	})
+
+	t.Run("graph", func(t *testing.T) {
+		box := model.Mailbox{ID: "m", Provider: "graph", Scope: "inbox"}
+		big := "<p>" + strings.Repeat("x", 80) + "</p>"
+		client := &http.Client{Transport: transport(func(r *http.Request) (string, int) {
+			switch r.URL.Path {
+			case "/v1.0/me/messages/big":
+				return `{"id":"big","parentFolderId":"in","receivedDateTime":"2025-01-01T00:00:00Z","from":{"emailAddress":{"address":"a@example.org"}},"body":{"contentType":"html","content":"` + big + `"}}`, 200
+			case "/v1.0/me/messages/big/attachments":
+				return `{"value":[]}`, 200
+			default:
+				return "", 404
+			}
+		})}
+		p := cloud{box: box, client: client, names: map[string]string{"in": "Inbox"}, token: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "at"})}
+		var got model.Message
+		st := scan{box: box, seen: map[string]bool{}, publish: func(m model.Message) error { got = m; return nil }}
+		if err := p.graphRead(t.Context(), &st, "big"); err != nil {
+			t.Fatal(err)
+		}
+		if !got.ParseError || got.HTML != "" || got.Text != "" {
+			t.Fatalf("expected ParseError with empty body, got %+v", got)
+		}
+	})
+
+	t.Run("imap", func(t *testing.T) {
+		mem := imapmemserver.New()
+		user := imapmemserver.NewUser("user", "password")
+		if err := user.Create("INBOX", nil); err != nil {
+			t.Fatal(err)
+		}
+		mem.AddUser(user)
+		raw := "From: user@example.org\r\nSubject: big\r\nContent-Type: text/plain\r\n\r\n" + strings.Repeat("z", 200) + "\r\n"
+		now := time.Now().Truncate(time.Second)
+		if _, err := user.Append("INBOX", strings.NewReader(raw), &imap.AppendOptions{Time: now}); err != nil {
+			t.Fatal(err)
+		}
+		srv := imapserver.New(&imapserver.Options{InsecureAuth: true, NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			return mem.NewSession(), nil, nil
+		}})
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go srv.Serve(l)
+		defer srv.Close()
+		conn, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := imapclient.New(conn, nil)
+		defer c.Close()
+		if err := c.Login("user", "password").Wait(); err != nil {
+			t.Fatal(err)
+		}
+		box := model.Mailbox{Provider: "imap", Scope: "inbox"}
+		p := imapProvider{box: box, c: c}
+		var got model.Message
+		st := scan{box: box, seen: map[string]bool{}, publish: func(m model.Message) error { got = m; return nil }}
+		if _, err := p.Sync(t.Context(), &st); err != nil {
+			t.Fatal(err)
+		}
+		if !got.ParseError || got.Text != "" || got.HTML != "" {
+			t.Fatalf("expected ParseError with empty body, got %+v", got)
+		}
+	})
 }

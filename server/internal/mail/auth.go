@@ -387,9 +387,8 @@ type persistentTokenSource struct {
 }
 
 func (p *persistentTokenSource) Token() (*oauth2.Token, error) {
-	l := p.s.lock("oauth:" + p.b.ID)
-	l.Lock()
-	defer l.Unlock()
+	unlock := p.s.lock("oauth:" + p.b.ID)
+	defer unlock()
 	var enc []byte
 	if e := p.s.db.QueryRow("SELECT secret FROM mailboxes WHERE id=? AND version=?", p.b.ID, p.b.Version).Scan(&enc); e != nil {
 		return nil, e
