@@ -8,11 +8,13 @@
     close,
     children,
     wide = false,
+    split = false,
   }: {
     title: string;
     close: () => void;
     children: Snippet;
     wide?: boolean;
+    split?: boolean;
   } = $props();
   let dialog: HTMLDialogElement;
   onMount(() => {
@@ -27,7 +29,7 @@
 <dialog
   bind:this={dialog}
   aria-label={title}
-  class={{ wide }}
+  class={{ wide, split }}
   oncancel={(e) => {
     e.preventDefault();
     if (!app.busy) close();
@@ -45,5 +47,32 @@
     </button>
   </header>
   {#if app.error}<div class="error" role="alert">{app.error}</div>{/if}
-  {@render children()}
+  {#if split}
+    <div class="dialog-content">{@render children()}</div>
+  {:else}
+    {@render children()}
+  {/if}
 </dialog>
+
+<style>
+  dialog.split {
+    width: min(94vw, 1240px);
+  }
+  @media (width < 860px) {
+    dialog.split {
+      padding-bottom: 0;
+    }
+  }
+  @media (min-width: 860px) {
+    dialog.split[open] {
+      display: flex;
+      flex-direction: column;
+      height: min(90dvh, 850px);
+      overflow: hidden;
+    }
+    .dialog-content {
+      flex: 1;
+      min-height: 0;
+    }
+  }
+</style>

@@ -24,7 +24,7 @@ type mailboxAPI struct {
 		Test(context.Context, model.Mailbox, string) error
 		Refresh(context.Context, []string, bool)
 	}
-	roles interface {
+	ruleSets interface {
 		ForgetMailbox(*sql.Tx, string) error
 		ResetOverrides(*sql.Tx, string) error
 	}
@@ -35,7 +35,7 @@ func (a mailboxAPI) register(api *http.ServeMux) {
 	api.HandleFunc("GET /api/messages/{id}/attachments/{attachment}", a.download)
 	api.HandleFunc("GET /api/stats", a.stats)
 	api.HandleFunc("GET /api/mailboxes", func(w http.ResponseWriter, r *http.Request) {
-		boxes, e := model.Mailboxes(a.db)
+		boxes, e := model.MailboxSummaries(r.Context(), a.db)
 		reply(w, boxes, e)
 	})
 	api.HandleFunc("POST /api/test", a.save)
@@ -226,7 +226,7 @@ func (a mailboxAPI) action(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer tx.Rollback()
-		if e = a.roles.ForgetMailbox(tx, id); e == nil {
+		if e = a.ruleSets.ForgetMailbox(tx, id); e == nil {
 			_, e = tx.Exec("DELETE FROM mailboxes WHERE id=?", id)
 		}
 		if e == nil {
@@ -306,7 +306,7 @@ func (a mailboxAPI) action(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if e == nil && opts.Reset {
-		e = a.roles.ResetOverrides(tx, id)
+		e = a.ruleSets.ResetOverrides(tx, id)
 	}
 	if e == nil {
 		e = tx.Commit()

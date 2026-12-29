@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { app, request, run, load } from "./api.svelte";
-  import { t, bytes, locale } from "./locale.svelte";
+  import { t, locale } from "./locale.svelte";
   type Provider = {
     configured: boolean;
     client_id: string;
@@ -18,10 +18,32 @@
     google: Provider;
     microsoft: Provider;
   };
+  const bytesPerMB = 1024 ** 2;
   let settings = $state<Settings>();
+  let maxAttachmentMB = $state<number>();
+  let maxCacheMB = $state<number>();
   const providers = ["google", "microsoft"] as const;
   async function update() {
     settings = await request<Settings>("settings");
+    maxAttachmentMB = settings.max_attachment / bytesPerMB;
+    maxCacheMB = settings.max_cache / bytesPerMB;
+  }
+  async function save() {
+    if (!settings || maxAttachmentMB === undefined || maxCacheMB === undefined)
+      return;
+    await request("settings", "PUT", {
+      ...settings,
+      max_attachment: Math.round(maxAttachmentMB * bytesPerMB),
+      max_cache: Math.round(maxCacheMB * bytesPerMB),
+    });
+    await update();
+  }
+  function megabytes(bytes: number) {
+    return (
+      (bytes / bytesPerMB).toLocaleString(locale.value, {
+        maximumFractionDigits: 6,
+      }) + " MB"
+    );
   }
   onMount(() => {
     load(update);
@@ -39,13 +61,7 @@
   <form
     onsubmit={(e) => {
       e.preventDefault();
-      run(
-        async () => {
-          await request("settings", "PUT", settings);
-          await update();
-        },
-        t("Settings saved", "设置已保存"),
-      );
+      run(save, t("Settings saved", "设置已保存"));
     }}
   >
     <section>
@@ -117,26 +133,29 @@
     <section>
       <h2>{t("Attachment storage", "附件存储")}</h2>
       <p>
-        {t("Active", "活动缓存")} · {bytes(settings.active_bytes)} &nbsp; {t(
+        {t("Active", "活动缓存")} · {megabytes(settings.active_bytes)} &nbsp; {t(
           "Archived",
           "归档缓存",
-        )} · {bytes(settings.archived_bytes)}
+        )} · {megabytes(settings.archived_bytes)}
       </p>
       <div class="grid">
         <label>
-          {t("Max attachment (bytes)", "单附件上限（字节）")}<input
+          {t("Max attachment (MB)", "单附件上限（MB）")}<input
             type="number"
             required
-            min="1"
-            bind:value={settings.max_attachment}
+            min={1 / bytesPerMB}
+            max="1024"
+            step="any"
+            bind:value={maxAttachmentMB}
           />
         </label>
         <label>
-          {t("Active cache limit (bytes)", "活动缓存上限（字节）")}<input
+          {t("Active cache limit (MB)", "活动缓存上限（MB）")}<input
             type="number"
             required
-            min="1"
-            bind:value={settings.max_cache}
+            min="0"
+            step="any"
+            bind:value={maxCacheMB}
           />
         </label>
       </div>

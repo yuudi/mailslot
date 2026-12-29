@@ -2,6 +2,7 @@
 package model
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -86,9 +87,10 @@ func (v Vault) Open(p []byte) ([]byte, error) { return v.aead.Open(nil, nil, p, 
 
 const columns = "id,address,provider,host,port,username,start_date,start_utc,scope,status,last_error,last_success,version,complete,identity,interval,cooldown"
 
-func scan(row interface{ Scan(...any) error }) (Mailbox, error) {
+func scan(row interface{ Scan(...any) error }, extra ...any) (Mailbox, error) {
 	var b Mailbox
-	e := row.Scan(&b.ID, &b.Address, &b.Provider, &b.Host, &b.Port, &b.Username, &b.StartDate, &b.StartUTC, &b.Scope, &b.Status, &b.LastError, &b.LastSuccess, &b.Version, &b.Complete, &b.Identity, &b.Interval, &b.Cooldown)
+	fields := []any{&b.ID, &b.Address, &b.Provider, &b.Host, &b.Port, &b.Username, &b.StartDate, &b.StartUTC, &b.Scope, &b.Status, &b.LastError, &b.LastSuccess, &b.Version, &b.Complete, &b.Identity, &b.Interval, &b.Cooldown}
+	e := row.Scan(append(fields, extra...)...)
 	return b, e
 }
 func Lookup(db *sql.DB, id string) (Mailbox, error) {
@@ -107,6 +109,29 @@ func Mailboxes(db *sql.DB) ([]Mailbox, error) {
 			return nil, e
 		}
 		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+type MailboxSummary struct {
+	Mailbox
+	MessageCount int64 `json:"message_count"`
+}
+
+func MailboxSummaries(ctx context.Context, db *sql.DB) ([]MailboxSummary, error) {
+	rows, e := db.QueryContext(ctx, "SELECT "+columns+", (SELECT count(*) FROM messages WHERE mailbox_id=mailboxes.id) FROM mailboxes ORDER BY address,id")
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []MailboxSummary{}
+	for rows.Next() {
+		var summary MailboxSummary
+		summary.Mailbox, e = scan(rows, &summary.MessageCount)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, summary)
 	}
 	return out, rows.Err()
 }

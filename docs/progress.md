@@ -4,11 +4,17 @@
 
 ## 后续阶段 · MCP OAuth
 
-已实现[基于角色的 MCP OAuth 接入](mcp.md#oauth-连接)，保留手动 Bearer Token。支持公开客户端动态注册、发现、授权码与 PKCE S256、访问令牌和刷新令牌轮换、改绑及撤销。管理员在独立授权页核对回调地址并选择角色，修改已有授权的角色时需要再次确认。
+已实现[基于规则集的 MCP OAuth 接入](mcp.md#oauth-连接)，保留手动 Bearer Token。支持公开客户端动态注册、发现、授权码与 PKCE S256、访问令牌和刷新令牌轮换、改绑及撤销。管理员在独立授权页核对回调地址并选择规则集，修改已有授权的规则集时需要再次确认。
 
-- [HTTP 与 Go MCP SDK 测试](../server/mcp_oauth_test.go)已通过。覆盖发现、动态注册、登录与 CSRF、拒绝授权、回调及资源绑定、并发兑换、过期和服务重启、刷新重放撤权、字段隔离、游标续用与失效、手动令牌管理接口隔离、删除角色级联撤权。SDK 在进程内完成发现、换取令牌与自动刷新。
+- [HTTP 与 Go MCP SDK 测试](../server/mcp_oauth_test.go)已通过。覆盖发现、动态注册、登录与 CSRF、拒绝授权、回调及资源绑定、并发兑换、过期和服务重启、刷新重放撤权、字段隔离、游标续用与失效、手动令牌管理接口隔离、删除规则集级联撤权。SDK 在进程内完成发现、换取令牌与自动刷新。
 - [浏览器测试](../web/test/ui.mjs)使用本地单文件和隔离数据库，已通过 Chrome 登录、拒绝、批准、返回模拟客户端、兑换、改绑及撤销后的 401 验证。Svelte 检查与构建、Go 静态检查、全量常规测试和竞态测试均通过。
 - 尚未在公网反向代理和第三方客户端实机环境联调。当前只支持动态注册的公开客户端，未实现 CIMD 或客户端密钥认证。
+
+## 规则集与管理后台
+
+- 数据库版本 3 使用 `rule_sets` 表。TestIncompatibleDatabaseVersion 验证不兼容版本会被拒绝，TestSearchIndexReopen 验证数据库重开后 Unicode 全文索引仍可查询和更新。
+- TestDraftMessageSummary 和 TestPreviewUnsavedRuleSet 覆盖本地邮件分页、搜索及未保存的规则集预览。[浏览器测试](../web/test/ui.mjs)使用隔离数据库，验证全局继承、独立设置、取消与确认清除、草稿自动重测及宽窄屏布局。
+- 浏览器测试还覆盖首次语言选择与持久化、SVG 图标、附件上限的 MB 与字节换算、邮箱本地邮件总数、邮件页码按钮与手动跳转。
 
 ## 六阶段进度
 
@@ -16,7 +22,7 @@
 |---|---|---|
 | 服务基础 | 配置、主密钥、SQLite、会话、CSRF、路由与日志已有实现。配置校验、错误密钥拒绝、登录及退出已通过测试 | — |
 | 接入与同步 | 四种接入路径、同步调度、范围与生命周期管理、附件缓存已实现。模拟 IMAP、Gmail History、Graph Delta、OAuth 回调与设备码测试通过 | 真实账号并存、异常恢复和长时间运行 |
-| 授权与检索 | 角色、Token、规则、可见性索引、FTS5 与增量记录已实现。授权隔离及检索测试通过 | — |
+| 授权与检索 | 规则集、Token、规则、可见性索引、FTS5 与增量记录已实现。授权隔离及检索测试通过 | — |
 | MCP | 六个只读工具已有 HTTP 端到端测试，覆盖权限、游标、增量和分段读取 | — |
 | 管理后台 | Svelte 双语页面、内嵌构建与浏览器测试脚本见 `web/` 和 `web/test/ui.mjs` | 真实邮件预览与授权流程 |
 | 发布 | 双架构镜像已通过保存与加载。已有 Makefile、Dockerfile、Compose、环境变量示例、发布工作流和[部署文档](deployment.md) | — |
@@ -34,10 +40,10 @@
 | 镜像与去重 | 已验证 | TestPublish、TestSyncLifecycle 覆盖跨邮箱独立存储、失败保留与成功清理。TestIMAPReadOnly 验证模拟 Gmail 标签变化与 UIDVALIDITY 更新。TestIMAPMirrorScopeAndRestore 验证缩小后扩大范围和稳定 ID | — |
 | 邮箱生命周期 | 已验证 | TestAdministration、TestOAuthAndHistory、TestChanges 覆盖归档清凭证、身份不匹配、移除通知和永久删除确认。TestRestoringMailboxDoesNotExposePersistedMessages 验证恢复期间禁止读取与刷新。浏览器验证归档详情与同地址独立添加。TestIMAPMirrorScopeAndRestore 验证恢复后清理云端已移除的邮件 | — |
 | 附件 | 已验证 | TestCache、TestMCP 覆盖大小限制、缓存复用、LRU、归档下载限制、归档缓存不占活动配额及分段读取。Linux 下 TestCacheEvictionWaitsForReadAndRedownloads 验证读取期间不淘汰、淘汰后重新下载 | — |
-| 角色隔离 | 已验证 | TestTokenIsolation、TestCursorExpiryAndPausedAccess 覆盖复制不带 Token、删除后失效、无效及过期认证。TestRoleCopyIsolatesConcurrentReaders 验证同一封邮件在两个角色下的并行对照及复制后独立编辑 | — |
+| 规则集隔离 | 已验证 | TestTokenIsolation、TestCursorExpiryAndPausedAccess 覆盖复制不带 Token、删除后失效、无效及过期认证。TestRuleSetCopyIsolatesConcurrentReaders 验证同一封邮件在两套规则集下的并行对照及复制后独立编辑 | — |
 | 规则边界 | 已验证 | TestOrderAddressAndQuotes、TestUncertainty、TestResetOverrides、TestInFlightRevocation 覆盖顺序、引用、正则、不确定解析、恢复继承与在途撤权。TestRuleTruthTableAndIndependentMailboxRules 验证多条件 AND、OR 真值组合与独立规则完整替代 | — |
 | 字段隔离 | 已验证 | TestMCP、TestChanges 覆盖仅时间可见、隐藏字段搜索与筛选、详情、附件及增量。TestHiddenFieldsLeaveCountsSnippetsAndPageBoundariesUnchanged 验证隐藏字段变化前后对照统计、摘要及分页边界 | — |
-| 正文与游标 | 已验证 | TestMCP、TestCursorExpiryAndPausedAccess、TestTokenIsolation 覆盖中英文检索、Markdown、HTML、纯文本回退、Unicode 分段、附件偏移、跨 Token 和换角色失效 | — |
+| 正文与游标 | 已验证 | TestMCP、TestCursorExpiryAndPausedAccess、TestTokenIsolation 覆盖中英文检索、Markdown、HTML、纯文本回退、Unicode 分段、附件偏移、跨 Token 和换规则集失效 | — |
 | 增量权限 | 已验证 | [初始化测试](../server/internal/access/changes_test.go)覆盖起点互斥、时区、空快照、数量限制、旧邮件跳过及分支恢复。TestChanges、TestHistoryBranches、TestCursorExpiryAndPausedAccess 覆盖快照期间新增、字段减少、隐藏变更静默、移除、分支游标及过期。TestChangesRetentionAndClientRemovalSets 验证 60 天滚动清理后仍有效的游标与不同客户端移除集合 | — |
 | 部署与运维 | 已验证 | TestConfig、TestOpenDB、TestAdministration 覆盖缺失密码、错误主密钥、重启后旧会话失效及 CSRF。TestDotEnvPrecedence 验证环境变量优先级。单文件和容器实测见下文。TestJSONStdoutOmitsMCPSecrets 检查 JSON 标准输出、请求成功与失败记录及敏感测试值脱敏 | — |
 
@@ -45,7 +51,7 @@
 
 ## 发布实测与剩余风险
 
-- Linux AMD64、ARM64 静态 ELF 均已编译并核对校验和。AMD64 单文件通过 Chromium 内嵌后台测试，验证默认英语、简体中文刷新保持、清空日期、调晚预计清理一封后取消、归档邮件详情、恢复选项和同地址独立添加。
+- Linux AMD64、ARM64 静态 ELF 均已编译并核对校验和。AMD64 单文件通过 Chromium 内嵌后台测试，验证浏览器语言匹配、手动选择后刷新保持、清空日期、调晚预计清理一封后取消、归档邮件详情、恢复选项和同地址独立添加。
 - AMD64 Docker 使用预编译程序构建。Compose 启动、重启、健康检查、内嵌页面、UID 65532、命名卷目录 0700 和 SQLite 文件 0600 检查均通过。ARM64 预编译镜像构建成功，ARM64 单文件在 QEMU 用户态下通过密钥生成、健康检查和后台页面检查。
 - AMD64 与 ARM64 的预编译镜像均通过 `docker save`、`docker load` 和 SHA256 校验。AMD64 原生容器与 ARM64 仿真容器均通过 `/healthz`、内嵌 HTML 和非 root 数据权限检查。ARM64 测试仅在运行时注入 QEMU，交付镜像未修改。从源码构建 Docker 镜像时磁盘不足，未完成验证。未在原生 ARM64 主机上运行。这两项属于验证环境限制，未计作验收表中的额外条件。
 - 发布前需用真实测试账号验证 Gmail 两种接入、Outlook、自定义 IMAP，核对同一 OAuth 应用授权多个邮箱、云端已读状态、标签变化和恢复后的镜像一致性。自定义 IMAP 仅按 TLS 端点和用户名核验身份，无法识别服务商重新分配同名账号的情况。

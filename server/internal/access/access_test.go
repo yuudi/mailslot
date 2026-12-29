@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -71,8 +72,8 @@ func setup(t *testing.T) *fixture {
 	x.token = x.createToken("default")
 	return x
 }
-func (x *fixture) createToken(role string) string {
-	return x.api("POST", "/api/tokens", object{"name": "test", "role_id": role}).(object)["token"].(string)
+func (x *fixture) createToken(ruleSet string) string {
+	return x.api("POST", "/api/tokens", object{"name": "test", "rule_set_id": ruleSet}).(object)["token"].(string)
 }
 func (x *fixture) api(method, path string, body any) any {
 	x.t.Helper()
@@ -86,7 +87,7 @@ func (x *fixture) api(method, path string, body any) any {
 	return result
 }
 func (x *fixture) set(action Action) {
-	x.api("PUT", "/api/roles/default", Role{Name: "Default", All: true, Global: RuleSet{Default: action}})
+	x.api("PUT", "/api/rule-sets/default", RuleSet{Name: "Default", All: true, Global: RuleGroup{Default: action}})
 }
 func (x *fixture) put(m model.Message) model.Message {
 	x.t.Helper()
@@ -138,6 +139,96 @@ func (x *fixture) fail(name string, args object, reason string) {
 		x.t.Fatal(r)
 	}
 }
+
+func TestDraftMessageSummary(t *testing.T) {
+	x := setup(t)
+	old := x.put(model.Message{RemoteID: "old", Subject: "İstanbul receipt", ReceivedAt: 10})
+	newest := x.put(model.Message{
+		RemoteID: "newest", Subject: "Other subject", From: "name@example.org",
+		To: []string{"İSTANBUL"}, Text: "body", ReceivedAt: 20, ParseError: true,
+	})
+	if _, e := x.s.db.Exec("UPDATE mailboxes SET status='archived' WHERE id=?", x.b.ID); e != nil {
+		t.Fatal(e)
+	}
+	const list = "/api/messages?summary=true&mailbox_id=box&rule_set_id=unsaved&limit=1"
+	for _, tc := range []struct {
+		query string
+		total float64
+		id    string
+	}{
+		{"", 2, newest.ID},
+		{"&page=2", 2, old.ID},
+		{"&page=3", 2, ""},
+		{"&q=" + url.QueryEscape("İST"), 2, newest.ID},
+		{"&q=" + url.QueryEscape("st") + "&page=2", 2, old.ID},
+		{"&q=body", 1, newest.ID},
+		{"&q=no-match", 0, ""},
+	} {
+		result := x.api("GET", list+tc.query, nil).(object)
+		items := result["items"].([]any)
+		if result["total"] != tc.total || len(result) != 2 {
+			t.Fatalf("summary %q: %v", tc.query, result)
+		}
+		if tc.id == "" {
+			if len(items) != 0 {
+				t.Fatalf("expected empty summary %q: %v", tc.query, items)
+			}
+			continue
+		}
+		if len(items) != 1 {
+			t.Fatalf("expected one message for %q: %v", tc.query, items)
+		}
+		item := items[0].(object)
+		if item["id"] != tc.id || len(item) != 6 || item["mailbox_id"] != x.b.ID {
+			t.Fatalf("metadata for %q: %v", tc.query, item)
+		}
+		if tc.id == newest.ID && (item["subject"] != newest.Subject || item["from"] != newest.From ||
+			item["parse_error"] != newest.ParseError || item["received_at"] != float64(newest.ReceivedAt)) {
+			t.Fatal(item)
+		}
+	}
+	empty := x.api("GET", "/api/messages?summary=true&mailbox_id=missing", nil).(object)
+	if empty["total"] != float64(0) || len(empty["items"].([]any)) != 0 {
+		t.Fatal(empty)
+	}
+}
+
+func TestPreviewUnsavedRuleSet(t *testing.T) {
+	x := setup(t)
+	m := x.put(model.Message{RemoteID: "preview", Subject: "draft match", Text: "body"})
+	draft := RuleSet{
+		Mailboxes: []string{x.b.ID}, PerMailbox: true,
+		Global: RuleGroup{Rules: []Rule{{
+			Name: "Draft", Enabled: true, Mode: "and", Action: Action{Kind: "allow"},
+			Conditions: []Condition{{Field: "subject", Op: "regex", Value: "^draft"}},
+		}}},
+	}
+	result := x.api("POST", "/api/preview", object{"id": m.ID, "rule_set": draft}).(object)
+	trace := result["trace"].([]any)
+	if result["decision"] != "allow" || result["visible"].(object)["body"] != m.Text ||
+		len(trace) != 1 || trace[0].(object)["result"] != "match" {
+		t.Fatal(result)
+	}
+	if saved := x.api("GET", "/api/messages/"+m.ID, nil).(object); saved["decision"] != "deny" {
+		t.Fatal(saved)
+	}
+	draft.Name = "Draft"
+	saved := x.api("POST", "/api/rule-sets", draft).(object)
+	if saved["per_mailbox"] != true || len(saved["overrides"].(object)) != 0 {
+		t.Fatal(saved)
+	}
+	draft.PerMailbox = false
+	draft.Overrides = map[string]RuleGroup{x.b.ID: {}}
+	saved = x.api("PUT", "/api/rule-sets/"+saved["id"].(string), draft).(object)
+	if saved["per_mailbox"] != true || len(saved["overrides"].(object)) != 1 {
+		t.Fatal(saved)
+	}
+	result = x.api("POST", "/api/preview", object{"id": m.ID, "rule_set": draft}).(object)
+	if result["decision"] != "deny" {
+		t.Fatal(result)
+	}
+}
+
 func TestMCP(t *testing.T) {
 	x := setup(t)
 	m := x.put(model.Message{RemoteID: "one", Subject: "secret subject", Text: "中文邮件 abc", HTML: "<p>你好世界</p>", ReceivedAt: 23, Attachments: []model.Attachment{{Name: "abc", RemoteID: "ref"}}})
@@ -242,14 +333,14 @@ func TestTokenIsolation(t *testing.T) {
 	x.token = x.createToken("default")
 	x.fail("search_emails", c, "cursor_expired")
 	id := x.api("GET", "/api/tokens", nil).([]any)[0].(object)["id"].(string)
-	clone := x.api("POST", "/api/roles/default/duplicate", object{"name": "copy"}).(object)
+	clone := x.api("POST", "/api/rule-sets/default/duplicate", object{"name": "copy"}).(object)
 	if clone["token_count"] != float64(0) {
 		t.Fatal(clone)
 	}
 	change := x.call("get_email_changes", object{"since": "1970-01-01"})
-	x.api("PUT", "/api/tokens/"+id, object{"role_id": clone["id"]})
+	x.api("PUT", "/api/tokens/"+id, object{"rule_set_id": clone["id"]})
 	x.fail("get_email_changes", object{"cursor": change["next_cursor"]}, "cursor_expired")
-	x.api("DELETE", "/api/roles/"+clone["id"].(string)+"?confirm=true", nil)
+	x.api("DELETE", "/api/rule-sets/"+clone["id"].(string)+"?confirm=true", nil)
 	x.rpc("tools/list", object{}, 401)
 	x.token = strings.Repeat("x", 32)
 	x.rpc("tools/list", object{}, 401)
@@ -258,14 +349,14 @@ func TestUncertainty(t *testing.T) {
 	m := model.Message{ParseError: true}
 	b := model.Mailbox{ID: "box"}
 	for _, tc := range []struct{ mode, box, want string }{{"and", "other", "allow"}, {"and", "box", "deny"}, {"or", "other", "deny"}, {"or", "box", "partial"}} {
-		r := Role{All: true, Global: RuleSet{Default: Action{Kind: "allow"}, Rules: []Rule{{Name: "rule", Mode: tc.mode, Enabled: true, Action: Action{Kind: "partial"}, Conditions: []Condition{{Field: "text", Op: "regex", Value: "secret"}, {Field: "mailbox", Op: "exact", Value: tc.box}}}}}}
+		r := RuleSet{All: true, Global: RuleGroup{Default: Action{Kind: "allow"}, Rules: []Rule{{Name: "rule", Mode: tc.mode, Enabled: true, Action: Action{Kind: "partial"}, Conditions: []Condition{{Field: "text", Op: "regex", Value: "secret"}, {Field: "mailbox", Op: "exact", Value: tc.box}}}}}}
 		if e := r.compile(); e != nil {
 			t.Fatal(e)
 		}
 		if a := r.decide(m, b, nil); a.Kind != tc.want {
 			t.Fatal(tc, a)
 		}
-		r.Overrides[b.ID] = RuleSet{Default: deny}
+		r.Overrides[b.ID] = RuleGroup{Default: deny}
 		if a := r.decide(m, b, nil); a.Kind != "deny" {
 			t.Fatal(a)
 		}
@@ -294,7 +385,7 @@ func TestVisibilityInvalidation(t *testing.T) {
 	}
 	index()
 	verify(0)
-	x.api("PUT", "/api/roles/default", Role{Name: "Default", All: true, Global: RuleSet{Default: Action{Kind: "allow"}, Rules: []Rule{{Enabled: true, Mode: "and", Action: deny, Conditions: []Condition{{Field: "text", Op: "contains", Value: "secret"}}}}}})
+	x.api("PUT", "/api/rule-sets/default", RuleSet{Name: "Default", All: true, Global: RuleGroup{Default: Action{Kind: "allow"}, Rules: []Rule{{Enabled: true, Mode: "and", Action: deny, Conditions: []Condition{{Field: "text", Op: "contains", Value: "secret"}}}}}})
 	index()
 	verify(0)
 	m.Text = "safe"
@@ -313,7 +404,7 @@ func TestInFlightRevocation(t *testing.T) {
 		"UPDATE mailboxes SET status='archived'",
 		"DELETE FROM messages",
 		"UPDATE messages SET data=json_set(data,'$.subject','edited')",
-		"UPDATE roles SET version=version+1",
+		"UPDATE rule_sets SET version=version+1",
 		"UPDATE tokens SET revoked=1",
 	} {
 		t.Run(update, func(t *testing.T) {
@@ -356,7 +447,7 @@ func TestCursorExpiryAndPausedAccess(t *testing.T) {
 		t.Fatal(e)
 	}
 	x.fail("get_email_changes", object{"cursor": changes["next_cursor"]}, "cursor_expired")
-	x.token = x.api("POST", "/api/tokens", object{"role_id": "default", "name": "expired", "expires_at": 1}).(object)["token"].(string)
+	x.token = x.api("POST", "/api/tokens", object{"rule_set_id": "default", "name": "expired", "expires_at": 1}).(object)["token"].(string)
 	x.rpc("tools/list", object{}, 401)
 	if x.f.refresh != 0 {
 		t.Fatal("paused or unauthorized account refreshed")
@@ -366,7 +457,7 @@ func TestCursorExpiryAndPausedAccess(t *testing.T) {
 func TestOrderAddressAndQuotes(t *testing.T) {
 	first := Rule{Enabled: true, Mode: "or", Action: Action{Kind: "partial"}, Conditions: []Condition{{Field: "text", Op: "regex", Value: "OTP|验证码"}}}
 	second := Rule{Enabled: true, Mode: "and", Action: Action{Kind: "allow"}, Conditions: []Condition{{Field: "from", Op: "domain", Value: "EXAMPLE.org"}}}
-	r := Role{All: true, Global: RuleSet{Rules: []Rule{first, second}}}
+	r := RuleSet{All: true, Global: RuleGroup{Rules: []Rule{first, second}}}
 	if err := r.compile(); err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +505,7 @@ func TestHistoryBranches(t *testing.T) {
 
 func TestResetOverrides(t *testing.T) {
 	x := setup(t)
-	x.api("PUT", "/api/roles/default", Role{Name: "Default", Mailboxes: []string{"box"}, Overrides: map[string]RuleSet{"box": {Default: Action{Kind: "allow"}}}})
+	x.api("PUT", "/api/rule-sets/default", RuleSet{Name: "Default", Mailboxes: []string{"box"}, Overrides: map[string]RuleGroup{"box": {Default: Action{Kind: "allow"}}}})
 	tx, e := x.s.db.Begin()
 	if e != nil {
 		t.Fatal(e)
@@ -426,7 +517,7 @@ func TestResetOverrides(t *testing.T) {
 	if e = tx.Commit(); e != nil {
 		t.Fatal(e)
 	}
-	if r, e := x.s.role("default"); e != nil || len(r.Overrides) > 0 || !r.includes("box") {
+	if r, e := x.s.ruleSet("default"); e != nil || len(r.Overrides) > 0 || !r.includes("box") {
 		t.Fatal(r, e)
 	}
 }

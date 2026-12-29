@@ -171,12 +171,12 @@ func active(m model.Message, b model.Mailbox) bool {
 	return (b.Status == "active" || b.Status == "paused") && model.InScope(b, m)
 }
 
-func (s *Service) message(id, role string) (model.Message, model.Mailbox, string, error) {
+func (s *Service) message(id, ruleSet string) (model.Message, model.Mailbox, string, error) {
 	var data []byte
 	var m model.Message
 	var b model.Mailbox
 	var generation string
-	e := s.db.QueryRow("SELECT m.data,hex(v.generation) FROM messages m LEFT JOIN visibility v ON v.message_id=m.id AND v.role_id=? WHERE m.id=?", role, id).Scan(&data, &generation)
+	e := s.db.QueryRow("SELECT m.data,hex(v.generation) FROM messages m LEFT JOIN visibility v ON v.message_id=m.id AND v.rule_set_id=? WHERE m.id=?", ruleSet, id).Scan(&data, &generation)
 	if e == nil {
 		e = json.Unmarshal(data, &m)
 	}
@@ -196,12 +196,12 @@ type messageFilter struct {
 // individually visible fields before counting any result towards a page.
 func (s *Service) scan(ctx context.Context, p *principal, filter messageFilter, visit func(model.Message, model.Mailbox, string) bool) error {
 	sql := `SELECT m.data,b.id,b.address,b.status,b.scope,b.start_utc,b.complete,b.last_success,b.last_error,b.interval,hex(v.generation)
- FROM messages m JOIN mailboxes b ON b.id=m.mailbox_id LEFT JOIN visibility v ON v.message_id=m.id AND v.role_id=? WHERE 1`
-	role := ""
+ FROM messages m JOIN mailboxes b ON b.id=m.mailbox_id LEFT JOIN visibility v ON v.message_id=m.id AND v.rule_set_id=? WHERE 1`
+	ruleSet := ""
 	if p != nil {
-		role = p.role.ID
+		ruleSet = p.ruleSet.ID
 	}
-	args := []any{role}
+	args := []any{ruleSet}
 	// Use only negative cache hits. Grants are always recomputed from
 	// current rules, even if a background index is already available.
 	if p != nil {
@@ -298,7 +298,7 @@ func (s *Service) boxes(ctx context.Context, p principal) (object, error) {
 	e := s.scan(ctx, &p, messageFilter{}, func(m model.Message, b model.Mailbox, gen string) bool {
 		// A visible timestamp without a disclosed mailbox must not contribute
 		// to either aggregate, even if other messages disclose this mailbox.
-		if active(m, b) && p.role.decide(m, b, nil).shows("mailbox") {
+		if active(m, b) && p.ruleSet.decide(m, b, nil).shows("mailbox") {
 			p.reads[m.ID] = gen
 			box := byMailbox[b.ID]
 			if box == nil {

@@ -73,11 +73,11 @@ func (s *Service) list(ctx context.Context, p principal, q listing, kind string)
 	}
 	if q.MailboxID != "" {
 		// Explicit mailbox searches require a disclosed identity even when
-		// the role includes the entire account for time-only access.
+		// the rule set includes the entire account for time-only access.
 		visible := false
-		if p.role.includes(q.MailboxID) {
+		if p.ruleSet.includes(q.MailboxID) {
 			e := s.scan(ctx, &p, messageFilter{mailboxID: q.MailboxID}, func(m model.Message, b model.Mailbox, gen string) bool {
-				visible = active(m, b) && p.role.decide(m, b, nil).shows("mailbox")
+				visible = active(m, b) && p.ruleSet.decide(m, b, nil).shows("mailbox")
 				return !visible
 			})
 			if e != nil {
@@ -102,7 +102,7 @@ func (s *Service) list(ctx context.Context, p principal, q listing, kind string)
 		if !active(m, b) {
 			return true
 		}
-		a := p.role.decide(m, b, nil)
+		a := p.ruleSet.decide(m, b, nil)
 		if !q.matches(m, b, a) {
 			return true
 		}
@@ -201,7 +201,7 @@ func (s *Service) changes(ctx context.Context, p principal, q Changes) (object, 
 		if !active(m, b) || snapshot && !initial && (!exists || old != "") {
 			return true
 		}
-		a := p.role.decide(m, b, nil)
+		a := p.ruleSet.decide(m, b, nil)
 		if a.Kind == "deny" {
 			return true
 		}

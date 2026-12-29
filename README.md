@@ -4,14 +4,14 @@
 
 ## What Mailslot is
 
-Mailslot is a self-hosted, read-only mail aggregator for personal use. Connect Gmail, Outlook, Microsoft 365, or other IMAP mailboxes in one admin dashboard. AI agents can search mail and retrieve messages and attachments through a shared Model Context Protocol (MCP) endpoint. Role rules determine which mailboxes, messages, and fields each agent can see.
+Mailslot is a self-hosted, read-only mail aggregator for personal use. Connect Gmail, Outlook, Microsoft 365, or other IMAP mailboxes in one admin dashboard. AI agents can search mail and retrieve messages and attachments through a shared Model Context Protocol (MCP) endpoint. Rule sets determine which mailboxes, messages, and fields each agent can see.
 
-**Development preview.** Start with a test mailbox. The built-in `Default` role hides all mail until you configure its rules.
+**Development preview.** Start with a test mailbox. The built-in `Default` rule set hides all mail until you configure its rules.
 
 ## Scope limits
 
 - Use your existing mail client to send, reply to, move, or delete messages. Mailslot reads mail from your existing providers.
-- Each installation has one administrator. Roles control what MCP clients can read.
+- Each installation has one administrator. Rule sets control what MCP clients can read.
 - Keep separate backups of your mail. Mailslot syncs mail within the configured scope, and local copies can be removed when messages are deleted upstream or fall outside that scope.
 
 ## Docker Compose quick start
@@ -38,7 +38,7 @@ Open <http://localhost:8080> and sign in as `admin`. For remote access, mailbox 
 
 ## Build and run from source
 
-Install Go 1.26 or later, Node.js 24, npm, and Make. Run these commands from the repository root. If you already have a database, keep its existing `MASTER_KEY` and skip key generation.
+Install Go 1.26 or later, Node.js 24, npm, and Make. Run these commands from the repository root. This build requires database schema version 3. Back up earlier databases before upgrading. There is no automatic migration. For an existing v3 database, keep its original `MASTER_KEY` and skip key generation.
 
 ```sh
 make build

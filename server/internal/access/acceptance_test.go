@@ -8,7 +8,7 @@ import (
 	"github.com/yuudi/mailslot/server/internal/model"
 )
 
-func TestRoleCopyIsolatesConcurrentReaders(t *testing.T) {
+func TestRuleSetCopyIsolatesConcurrentReaders(t *testing.T) {
 	x := setup(t)
 	// A paused mailbox serves persisted mail without invoking the fixture's
 	// synchronous refresh stub from the concurrent readers.
@@ -17,7 +17,7 @@ func TestRoleCopyIsolatesConcurrentReaders(t *testing.T) {
 	}
 	x.set(Action{Kind: "partial", Fields: []string{"subject"}})
 	m := x.put(model.Message{RemoteID: "shared", Subject: "shared subject", Text: "private body"})
-	clone := x.api("POST", "/api/roles/default/duplicate", object{"name": "Copy"}).(object)
+	clone := x.api("POST", "/api/rule-sets/default/duplicate", object{"name": "Copy"}).(object)
 	if clone["token_count"] != float64(0) {
 		t.Fatal(clone)
 	}
@@ -30,7 +30,7 @@ func TestRoleCopyIsolatesConcurrentReaders(t *testing.T) {
 		t.Fatal(got)
 	}
 
-	x.api("PUT", "/api/roles/"+copyID, Role{Name: "Copy", All: true, Global: RuleSet{Default: Action{Kind: "allow"}}})
+	x.api("PUT", "/api/rule-sets/"+copyID, RuleSet{Name: "Copy", All: true, Global: RuleGroup{Default: Action{Kind: "allow"}}})
 	check := func(originalAction Action) {
 		t.Helper()
 		t.Run(originalAction.Kind, func(t *testing.T) {
@@ -77,7 +77,7 @@ func TestRuleTruthTableAndIndependentMailboxRules(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := model.Message{From: tc.from, Subject: tc.subject}
 			for mode, want := range map[string]string{"and": tc.and, "or": tc.or} {
-				r := Role{All: true, Global: RuleSet{Rules: []Rule{
+				r := RuleSet{All: true, Global: RuleGroup{Rules: []Rule{
 					{Name: mode, Enabled: true, Mode: mode, Conditions: conditions, Action: Action{Kind: "allow"}},
 				}}}
 				if err := r.compile(); err != nil {
@@ -90,9 +90,9 @@ func TestRuleTruthTableAndIndependentMailboxRules(t *testing.T) {
 		})
 	}
 
-	r := Role{All: true, Global: RuleSet{Rules: []Rule{
+	r := RuleSet{All: true, Global: RuleGroup{Rules: []Rule{
 		{Enabled: true, Mode: "or", Conditions: conditions, Action: Action{Kind: "allow"}},
-	}}, Overrides: map[string]RuleSet{box.ID: {
+	}}, Overrides: map[string]RuleGroup{box.ID: {
 		Default: Action{Kind: "partial"},
 		Rules: []Rule{{Enabled: true, Mode: "and", Action: deny, Conditions: []Condition{
 			{Field: "subject", Op: "exact", Value: "block"},
@@ -175,11 +175,11 @@ func TestChangesRetentionAndClientRemovalSets(t *testing.T) {
 	x.set(Action{Kind: "allow"})
 	a := x.put(model.Message{RemoteID: "shared", Subject: "shared"})
 	b := x.put(model.Message{RemoteID: "private", Subject: "private"})
-	role := x.api("POST", "/api/roles", Role{Name: "Limited", All: true, Global: RuleSet{Rules: []Rule{
+	ruleSet := x.api("POST", "/api/rule-sets", RuleSet{Name: "Limited", All: true, Global: RuleGroup{Rules: []Rule{
 		{Enabled: true, Mode: "and", Conditions: []Condition{{Field: "subject", Op: "exact", Value: "shared"}}, Action: Action{Kind: "partial"}},
 	}}}).(object)
 	y := *x
-	y.token = x.createToken(role["id"].(string))
+	y.token = x.createToken(ruleSet["id"].(string))
 
 	expiredSnapshot := x.call("get_email_changes", object{"since": "1970-01-01"})["next_cursor"]
 	fullSnapshot := x.call("get_email_changes", object{"since": "1970-01-01"})
@@ -188,7 +188,7 @@ func TestChangesRetentionAndClientRemovalSets(t *testing.T) {
 		limitedSnapshot["upserts"].([]any)[0].(object)["id"] != a.ID {
 		t.Fatal(fullSnapshot, limitedSnapshot)
 	}
-	a.Text = "visible edit for full role"
+	a.Text = "visible edit for full rule set"
 	x.put(a)
 	current := x.call("get_email_changes", object{"cursor": fullSnapshot["next_cursor"]})
 	if len(current["upserts"].([]any)) != 1 || current["upserts"].([]any)[0].(object)["id"] != a.ID {
@@ -225,7 +225,7 @@ func TestChangesRetentionAndClientRemovalSets(t *testing.T) {
 	x.fail("get_email_changes", object{"cursor": limitedSnapshot["next_cursor"]}, "cursor_expired")
 
 	x.set(deny)
-	y.api("PUT", "/api/roles/"+role["id"].(string), Role{Name: "Limited", All: true, Global: RuleSet{Default: deny}})
+	y.api("PUT", "/api/rule-sets/"+ruleSet["id"].(string), RuleSet{Name: "Limited", All: true, Global: RuleGroup{Default: deny}})
 	full := x.call("get_email_changes", object{"cursor": current["next_cursor"]})
 	limited := y.call("get_email_changes", object{"cursor": limitedSnapshot["next_cursor"]})
 	fullWant := []string{a.ID, b.ID}

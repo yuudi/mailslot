@@ -31,7 +31,7 @@ test -e .env || cp .env.example .env
 | DATA_DIR | 默认当前目录下的 data，现有数据目录及其 tmp、attachments 子目录需设为 0700 |
 | LOG_LEVEL | debug、info、warn、error，默认 info |
 
-执行 `./mailslot`，打开 <http://localhost:8080>，使用 `admin` 登录。可访问 `/healthz` 检查服务状态。默认界面语言为英文，可切换简体中文。服务启动前会检查密钥，已有数据库与密钥不匹配时会退出。正式托管时设置固定工作目录，保留系统 CA 证书，交给服务管理器收集 stdout 的 JSON 日志并轮转。
+执行 `./mailslot`，打开 <http://localhost:8080>，使用 `admin` 登录。可访问 `/healthz` 检查服务状态。首次打开时按浏览器语言偏好选择简体中文或英语。手动切换后，浏览器会记住选择。服务启动前会检查密钥，已有数据库与密钥不匹配时会退出。正式托管时设置固定工作目录，保留系统 CA 证书，交给服务管理器收集 stdout 的 JSON 日志并轮转。
 
 ## Docker Compose
 
@@ -110,23 +110,23 @@ Web OAuth 的回调会显示具体的错误类型。遇到 `oauth_missing_state`
 
 ## 首次同步排查
 
-授权后，邮箱可能显示「首次同步未完成」，直到邮件扫描完成并保存同步位置。点击 Mailboxes 中的「同步」手动触发或等待当前任务，再查看服务的标准输出。Compose 部署可执行 `docker compose logs -f mailslot`，首次同步进度需要 `LOG_LEVEL=info` 或 `debug`。
+授权后，邮箱可能显示「首次同步进行中」，直到邮件扫描完成并保存同步位置。点击 Mailboxes 中的「同步」手动触发或等待当前任务，再查看服务的标准输出。Compose 部署可执行 `docker compose logs -f mailslot`，首次同步进度需要 `LOG_LEVEL=info` 或 `debug`。
 
 Microsoft Graph 依次核验账号（`verify_account`）、读取文件夹（`list_folders`）、分页枚举邮件（`list_deltas`）和获取同步范围内的邮件及附件元数据（`fetch_messages`）。日期范围在枚举时应用，历史邮件较多的文件夹可能需要拉取多页。查看 `mailbox initial sync progress` 中的累计页数或已处理封数。若出现 `mailbox sync failed`，查看同一 `mailbox_id` 的 `phase`、`reason` 及可用的 `http_status`，用来定位失败的操作。
 
 ## MCP 客户端
 
-Default 初始全部隐藏。建议先在角色规则里配置特定邮箱，用真实测试邮件预览效果，再按 [MCP 接入说明](mcp.md) 通过 OAuth 动态注册或手动 Token 连接。客户端选择 Streamable HTTP，地址为外部源地址加 `/mcp`。测试发现的工具应只有 list_mailboxes、list_emails、search_emails、get_email、get_attachment、get_email_changes。
+Default 初始全部隐藏。建议先在「规则集」中配置特定邮箱，用真实测试邮件预览效果，再按 [MCP 接入说明](mcp.md) 通过 OAuth 动态注册或手动 Token 连接。客户端选择 Streamable HTTP，地址为外部源地址加 `/mcp`。测试发现的工具应只有 list_mailboxes、list_emails、search_emails、get_email、get_attachment、get_email_changes。
 
 把邮件和附件当作不可信输入，避免自动执行正文中的操作。增量 upserts 应整条替换本地记录，removed 应从客户端删除，cursor_expired 时清空旧快照再同步。撤销 Token 无法收回客户端已有的副本。
 
 ## 备份和恢复
 
-从数据库版本 1 升级时，服务会在首次启动时自动重建全文索引并将数据库升级到版本 2。请提前备份并预留磁盘空间，邮件较多时启动可能变慢。旧版程序无法打开升级后的数据库，回退需要配套的升级前备份。
+当前数据库版本为 3，规则集、令牌、OAuth 授权码和可见性索引使用新的表结构。版本 1 和 2 的数据库无法直接启动，也不会自动升级。切换版本前请先备份。需要全新初始化时，请指定空的 `DATA_DIR`，保留原目录和对应密钥以便回退。
 
 1. 停止服务，完整备份 DATA_DIR，包括数据库、可能存在的 WAL 和附件目录。正文、索引、元数据和附件均为明文，建议启用磁盘加密与加密备份。
 2. 在独立的密码管理器中保存 MASTER_KEY。更改管理员密码不需要更换主密钥。丢失主密钥将无法直接启动原数据库或解密旧凭证。
-3. 恢复到空目录，保持文件归属和目录权限，使用原密钥和相同版本启动。检查健康状态、邮箱数量、角色与附件可读性。旧备份可能重新激活已撤销的手动令牌和 OAuth 授权，在重新开放入口前复核并撤销。
+3. 恢复到空目录，保持文件归属和目录权限，使用原密钥和相同版本启动。检查健康状态、邮箱数量、规则集与附件可读性。旧备份可能重新激活已撤销的手动令牌和 OAuth 授权，在重新开放入口前复核并撤销。
 4. 如果找不到原密钥，请保留原始备份，使用新数据目录和新密钥重新配置应用并授权所有邮箱。当前没有原地重置密钥命令。
 
 ## 构建内置 Microsoft 应用

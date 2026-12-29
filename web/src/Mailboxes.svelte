@@ -16,7 +16,7 @@
   import BoxTable from "./BoxTable.svelte";
   type Draft = Omit<
     Mailbox,
-    "status" | "complete" | "last_error" | "last_success"
+    "status" | "complete" | "last_error" | "last_success" | "message_count"
   > & { password: string };
   let draft = $state<Draft>();
   let restore = $state(false);
@@ -31,22 +31,25 @@
   function edit(box?: Mailbox, restoring = false) {
     restore = restoring;
     resetOverrides = false;
-    draft = box
-      ? { ...box, password: "" }
-      : {
-          id: "",
-          address: "",
-          provider: "imap",
-          host: "",
-          port: 993,
-          username: "",
-          start_date: localDate(60),
-          scope: "all",
-          start_utc: 0,
-          interval: 3600,
-          cooldown: 60,
-          password: "",
-        };
+    if (box) {
+      const { message_count, ...fields } = box;
+      draft = { ...fields, password: "" };
+    } else {
+      draft = {
+        id: "",
+        address: "",
+        provider: "imap",
+        host: "",
+        port: 993,
+        username: "",
+        start_date: localDate(60),
+        scope: "all",
+        start_utc: 0,
+        interval: 3600,
+        cooldown: 60,
+        password: "",
+      };
+    }
     original = box?.start_date ?? "";
   }
   async function authorize(box: Pick<Mailbox, "id" | "provider">) {
@@ -400,8 +403,8 @@
         <label class="inline">
           <input type="checkbox" bind:checked={resetOverrides} />
           {t(
-            "Remove this mailbox’s independent rules for all roles and inherit their global rules. This may expand existing MCP OAuth access.",
-            "清除此邮箱在全部角色中的独立规则，改用各角色的全局规则。这可能扩大现有 MCP OAuth 授权的访问范围。",
+            "Remove this mailbox’s independent rules for all rule sets and inherit their global rules. This may expand existing MCP OAuth access.",
+            "清除此邮箱在全部规则集中的独立规则，改用各规则集的全局规则。这可能扩大现有 MCP OAuth 授权的访问范围。",
           )}
         </label>
       {:else}

@@ -293,7 +293,7 @@ aside header {
   padding: 0 12px;
   margin-bottom: 40px;
 }
-nav,
+aside nav,
 aside footer {
   display: grid;
   gap: 5px;
@@ -303,7 +303,7 @@ aside footer {
   justify-content: stretch;
   padding-top: 20px;
 }
-nav a,
+aside nav a,
 aside .ghost {
   display: flex;
   align-items: center;
@@ -315,11 +315,11 @@ aside .ghost {
   border-radius: 9px;
   padding: 12px 15px;
 }
-nav a:hover,
+aside nav a:hover,
 aside button:hover {
   background: #ffffff10;
 }
-nav [aria-current="page"] {
+aside nav [aria-current="page"] {
   background: #275056;
   color: #91efd8;
 }

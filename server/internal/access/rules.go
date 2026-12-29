@@ -12,19 +12,19 @@ import (
 )
 
 type object = map[string]any
-type Role struct {
-	ID          string             `json:"id"`
-	Name        string             `json:"name"`
-	Description string             `json:"description"`
-	All         bool               `json:"all"`
-	Mailboxes   []string           `json:"mailboxes"`
-	Global      RuleSet            `json:"global"`
-	Overrides   map[string]RuleSet `json:"overrides"`
-	Version     int64              `json:"version,omitempty"`
-	OAuthCount  int                `json:"oauth_count"`
-	TokenCount  int                `json:"token_count"`
-}
 type RuleSet struct {
+	ID         string               `json:"id"`
+	Name       string               `json:"name"`
+	All        bool                 `json:"all"`
+	Mailboxes  []string             `json:"mailboxes"`
+	PerMailbox bool                 `json:"per_mailbox"`
+	Global     RuleGroup            `json:"global"`
+	Overrides  map[string]RuleGroup `json:"overrides"`
+	Version    int64                `json:"version,omitempty"`
+	OAuthCount int                  `json:"oauth_count"`
+	TokenCount int                  `json:"token_count"`
+}
+type RuleGroup struct {
 	Rules   []Rule `json:"rules"`
 	Default Action `json:"default"`
 }
@@ -63,7 +63,7 @@ func (a Action) valid() bool {
 	}
 	return a.Kind == "deny" || a.Kind == "partial" || a.Kind == "allow"
 }
-func (rs *RuleSet) compile() error {
+func (rs *RuleGroup) compile() error {
 	if rs.Default.Kind == "" {
 		rs.Default = deny
 	}
@@ -98,12 +98,12 @@ func (rs *RuleSet) compile() error {
 	}
 	return nil
 }
-func (r *Role) compile() error {
+func (r *RuleSet) compile() error {
 	if r.Mailboxes == nil {
 		r.Mailboxes = []string{}
 	}
 	if r.Overrides == nil {
-		r.Overrides = map[string]RuleSet{}
+		r.Overrides = map[string]RuleGroup{}
 	}
 	for id, v := range r.Overrides {
 		if err := v.compile(); err != nil {
@@ -111,9 +111,10 @@ func (r *Role) compile() error {
 		}
 		r.Overrides[id] = v
 	}
+	r.PerMailbox = r.PerMailbox || len(r.Overrides) > 0
 	return r.Global.compile()
 }
-func (r Role) includes(id string) bool { return r.All || slices.Contains(r.Mailboxes, id) }
+func (r RuleSet) includes(id string) bool { return r.All || slices.Contains(r.Mailboxes, id) }
 
 func address(v string) string {
 	if a, e := mail.ParseAddress(v); e == nil {
@@ -205,9 +206,9 @@ func (r Rule) evaluate(m model.Message, b model.Mailbox) string {
 	return other
 }
 
-func (r Role) rulesFor(id string) RuleSet {
+func (r RuleSet) rulesFor(id string) RuleGroup {
 	if !r.includes(id) {
-		return RuleSet{Default: deny}
+		return RuleGroup{Default: deny}
 	}
 	if rs, ok := r.Overrides[id]; ok {
 		return rs
@@ -216,14 +217,14 @@ func (r Role) rulesFor(id string) RuleSet {
 }
 
 // A statically denied account cannot contribute even if new mail arrives.
-func (rs RuleSet) canRead() bool {
+func (rs RuleGroup) canRead() bool {
 	if rs.Default.Kind != "deny" {
 		return true
 	}
 	return slices.ContainsFunc(rs.Rules, func(rule Rule) bool { return rule.Enabled && rule.Action.Kind != "deny" })
 }
 
-func (r Role) decide(m model.Message, b model.Mailbox, trace *[]object) Action {
+func (r RuleSet) decide(m model.Message, b model.Mailbox, trace *[]object) Action {
 	rs := r.rulesFor(b.ID)
 	for _, rule := range rs.Rules {
 		result := rule.evaluate(m, b)

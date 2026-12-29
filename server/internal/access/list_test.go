@@ -71,7 +71,7 @@ func TestSearchSchemaAndFilters(t *testing.T) {
 
 func TestMailboxAggregatesOnlyDisclosedMessages(t *testing.T) {
 	x := setup(t)
-	x.api("PUT", "/api/roles/default", Role{Name: "Default", All: true, Global: RuleSet{
+	x.api("PUT", "/api/rule-sets/default", RuleSet{Name: "Default", All: true, Global: RuleGroup{
 		Rules: []Rule{
 			{Enabled: true, Mode: "and", Conditions: []Condition{{Field: "subject", Op: "exact", Value: "anonymous"}}, Action: Action{Kind: "partial"}},
 			{Enabled: true, Mode: "and", Conditions: []Condition{{Field: "subject", Op: "exact", Value: "hidden"}}, Action: deny},

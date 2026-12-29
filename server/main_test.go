@@ -50,6 +50,8 @@ func TestAdministration(t *testing.T) {
 	}
 	call("GET", "/healthz", "", 200)
 	call("GET", "/api/stats", "", 401)
+	call("GET", "/api/mailboxes", "", 401)
+	call("GET", "/api/messages?summary=true", "", 401)
 	call("POST", "/mcp", "{}", 401)
 	call("POST", "/api/login", `{"username":"admin","password":"wrong"}`, 401)
 	login := call("POST", "/api/login", `{"username":"admin","password":"fixture"}`, 200)
@@ -68,7 +70,7 @@ func TestAdministration(t *testing.T) {
 	if res.Code != http.StatusUnauthorized {
 		t.Fatalf("restarted service accepted an old session: %d", res.Code)
 	}
-	for _, path := range []string{"roles", "tokens", "settings", "stats", "messages", "mailboxes", "session"} {
+	for _, path := range []string{"rule-sets", "tokens", "settings", "stats", "messages", "mailboxes", "session"} {
 		call("GET", "/api/"+path, "", 200)
 	}
 	raw := call("POST", "/api/mailboxes", `{"provider":"gmail","address":"user@example.org"}`, 200)
@@ -77,6 +79,19 @@ func TestAdministration(t *testing.T) {
 		t.Fatal(raw)
 	}
 	path := "/api/mailboxes/" + b.ID
+	mailboxCount := func(status string, expected int64) {
+		t.Helper()
+		raw := call("GET", "/api/mailboxes", "", 200)
+		var boxes []struct {
+			model.Mailbox
+			MessageCount *int64 `json:"message_count"`
+		}
+		if err := json.Unmarshal([]byte(raw), &boxes); err != nil || len(boxes) != 1 || boxes[0].ID != b.ID ||
+			boxes[0].Status != status || boxes[0].MessageCount == nil || *boxes[0].MessageCount != expected {
+			t.Fatalf("mailbox count for %s: %s", status, raw)
+		}
+	}
+	mailboxCount("pending", 0)
 	// Simulate the provider finishing authorization without network calls.
 	if _, err = db.Exec("UPDATE mailboxes SET status='paused',secret=x'FF'"); err != nil {
 		t.Fatal(err)
@@ -102,6 +117,7 @@ func TestAdministration(t *testing.T) {
 		}
 	}
 	count(3)
+	mailboxCount("paused", 3)
 	call("PUT", path, edit+`,"confirm":true}`, 200)
 	count(1)
 	if err = model.Publish(db, b, model.Message{RemoteID: "old"}); err != model.ErrStale {
@@ -109,19 +125,20 @@ func TestAdministration(t *testing.T) {
 	}
 	call("POST", path+"/archive", "", 200)
 	count(1)
+	mailboxCount("archived", 1)
 	var wiped bool
 	if err = db.QueryRow("SELECT secret IS NULL FROM mailboxes").Scan(&wiped); err != nil || !wiped {
 		t.Fatal("credential retained", err)
 	}
 	// Restoring with inheritance must drop overrides without changing scope.
-	role := `{"id":"default","name":"Default","all":false,"mailboxes":["` + b.ID + `"],"global":{"default":{"kind":"deny"}},"overrides":{"` + b.ID + `":{"default":{"kind":"allow"}}}}`
-	call("PUT", "/api/roles/default", role, 200)
+	ruleSet := `{"id":"default","name":"Default","all":false,"mailboxes":["` + b.ID + `"],"global":{"default":{"kind":"deny"}},"overrides":{"` + b.ID + `":{"default":{"kind":"allow"}}}}`
+	call("PUT", "/api/rule-sets/default", ruleSet, 200)
 	call("POST", path+"/restore", `{"reset_overrides":true}`, 200)
 	restored, e := model.Lookup(db, b.ID)
 	if e != nil || restored.Status != "restoring" {
 		t.Fatal(restored, e)
 	}
-	if got := call("GET", "/api/roles", "", 200); strings.Count(got, b.ID) != 1 || strings.Contains(got, "allow") {
+	if got := call("GET", "/api/rule-sets", "", 200); strings.Count(got, b.ID) != 1 || strings.Contains(got, "allow") {
 		t.Fatal(got)
 	}
 	call("DELETE", path, "", 409)

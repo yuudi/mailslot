@@ -137,11 +137,11 @@ func (s *Service) exchangeOAuthToken(ctx context.Context, form url.Values) (obje
 			return nil, "invalid_grant", nil
 		}
 		digest := oauthDigest(form.Get("code"))
-		var challenge, roleID string
-		err = tx.QueryRowContext(ctx, `SELECT c.challenge,c.role_id FROM oauth_codes c
-			JOIN roles r ON r.id=c.role_id AND r.version=c.role_version
+		var challenge, ruleSetID string
+		err = tx.QueryRowContext(ctx, `SELECT c.challenge,c.rule_set_id FROM oauth_codes c
+			JOIN rule_sets r ON r.id=c.rule_set_id AND r.version=c.rule_set_version
 			WHERE c.digest=? AND c.client_id=? AND c.redirect_uri=? AND c.resource=? AND c.expires_at>?`,
-			digest, clientID, form.Get("redirect_uri"), resource, now).Scan(&challenge, &roleID)
+			digest, clientID, form.Get("redirect_uri"), resource, now).Scan(&challenge, &ruleSetID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, "invalid_grant", nil
 		}
@@ -158,8 +158,8 @@ func (s *Service) exchangeOAuthToken(ctx context.Context, form url.Values) (obje
 
 		id = model.ID()
 		name := "OAuth " + clientID[:min(len(clientID), 12)]
-		if _, err = tx.ExecContext(ctx, `INSERT INTO tokens(id,name,prefix,digest,role_id,created_at,expires_at)
-			VALUES(?,?,'',?,?,?,?)`, id, name, oauthDigest(accessToken), roleID, now, accessExpires); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO tokens(id,name,prefix,digest,rule_set_id,created_at,expires_at)
+			VALUES(?,?,'',?,?,?,?)`, id, name, oauthDigest(accessToken), ruleSetID, now, accessExpires); err != nil {
 			return nil, "", err
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO oauth_grants(id,client_id,redirect_uri,resource,expires_at)
@@ -240,7 +240,7 @@ func (s *Service) oauthRevoke(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) oauthGrants(req *http.Request) (any, error) {
-	rows, err := s.db.QueryContext(req.Context(), `SELECT t.id,c.id,c.name,t.role_id,t.created_at,t.last_used,g.expires_at,
+	rows, err := s.db.QueryContext(req.Context(), `SELECT t.id,c.id,c.name,t.rule_set_id,t.created_at,t.last_used,g.expires_at,
 		CASE WHEN t.revoked THEN 'revoked' WHEN g.expires_at<=unixepoch() THEN 'expired' ELSE 'active' END,g.redirect_uri
 		FROM oauth_grants g JOIN tokens t ON t.id=g.id JOIN oauth_clients c ON c.id=g.client_id ORDER BY t.rowid DESC`)
 	if err != nil {
@@ -249,12 +249,12 @@ func (s *Service) oauthGrants(req *http.Request) (any, error) {
 	defer rows.Close()
 	list := []object{}
 	for rows.Next() {
-		var id, clientID, clientName, roleID, status, redirectURI string
+		var id, clientID, clientName, ruleSetID, status, redirectURI string
 		var created, used, expires int64
-		if err := rows.Scan(&id, &clientID, &clientName, &roleID, &created, &used, &expires, &status, &redirectURI); err != nil {
+		if err := rows.Scan(&id, &clientID, &clientName, &ruleSetID, &created, &used, &expires, &status, &redirectURI); err != nil {
 			return nil, err
 		}
-		list = append(list, object{"id": id, "client_id": clientID, "client_name": clientName, "role_id": roleID,
+		list = append(list, object{"id": id, "client_id": clientID, "client_name": clientName, "rule_set_id": ruleSetID,
 			"created_at": created, "last_used": used, "expires_at": expires, "status": status, "redirect_uri": redirectURI})
 	}
 	return list, rows.Err()
@@ -268,17 +268,17 @@ func (s *Service) saveOAuthGrant(req *http.Request) (any, error) {
 	}
 
 	var input struct {
-		RoleID      string `json:"role_id"`
-		RoleVersion int64  `json:"role_version"`
-		Confirm     bool   `json:"confirm"`
+		RuleSetID      string `json:"rule_set_id"`
+		RuleSetVersion int64  `json:"rule_set_version"`
+		Confirm        bool   `json:"confirm"`
 	}
-	if decode(req, &input) != nil || input.RoleID == "" || input.RoleVersion < 1 || !input.Confirm {
+	if decode(req, &input) != nil || input.RuleSetID == "" || input.RuleSetVersion < 1 || !input.Confirm {
 		return nil, invalid
 	}
-	err := affected(s.db.ExecContext(req.Context(), `UPDATE tokens SET role_id=?,epoch=epoch+1
+	err := affected(s.db.ExecContext(req.Context(), `UPDATE tokens SET rule_set_id=?,epoch=epoch+1
 		WHERE id=? AND revoked=0 AND id IN (SELECT id FROM oauth_grants WHERE expires_at>unixepoch())
-		AND EXISTS (SELECT 1 FROM roles WHERE id=? AND version=?)`,
-		input.RoleID, id, input.RoleID, input.RoleVersion))
+		AND EXISTS (SELECT 1 FROM rule_sets WHERE id=? AND version=?)`,
+		input.RuleSetID, id, input.RuleSetID, input.RuleSetVersion))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, invalid
 	}

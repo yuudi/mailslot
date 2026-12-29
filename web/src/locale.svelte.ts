@@ -1,5 +1,22 @@
-export const locale = $state({
-  value: localStorage.getItem("language") === "zh-CN" ? "zh-CN" : "en",
+type Language = "en" | "zh-CN";
+
+function initialLanguage(): Language {
+  const saved = localStorage.getItem("language");
+  if (saved === "en" || saved === "zh-CN") return saved;
+
+  const preferences = navigator.languages.length
+    ? navigator.languages
+    : [navigator.language];
+  for (const preference of preferences) {
+    const language = preference.toLowerCase().split("-")[0];
+    if (language === "zh") return "zh-CN";
+    if (language === "en") return "en";
+  }
+  return "en";
+}
+
+export const locale = $state<{ value: Language }>({
+  value: initialLanguage(),
 });
 
 export function t(en: string, zh?: string) {

@@ -15,6 +15,7 @@ export type Mailbox = {
   cooldown: number;
   start_utc: number;
   complete: boolean;
+  message_count: number;
 };
 export type Session = { csrf: string; base_url: string };
 export const app = $state({
@@ -182,28 +183,31 @@ export type Rule = {
   conditions: Condition[];
   action: Action;
 };
-export type RuleSet = { rules: Rule[]; default: Action };
-export type Role = {
+export type RuleGroup = { rules: Rule[]; default: Action };
+export type RuleSet = {
   id: string;
   name: string;
-  description: string;
   all: boolean;
   mailboxes: string[];
-  global: RuleSet;
-  overrides: Record<string, RuleSet>;
+  global: RuleGroup;
+  per_mailbox: boolean;
+  overrides: Record<string, RuleGroup>;
   token_count: number;
   oauth_count: number;
   version: number;
 };
-export type Message = {
+export type MessageSummary = {
   id: string;
   mailbox_id: string;
   from: string;
+  subject: string;
+  received_at: number;
+  parse_error: boolean;
+};
+export type Message = MessageSummary & {
   to: string[];
   cc: string[];
-  subject: string;
   text: string;
-  received_at: number;
   folders: string[];
   labels: string[];
   attachments: {
@@ -213,10 +217,12 @@ export type Message = {
     size: number;
     reference: boolean;
   }[];
-  parse_error: boolean;
-  decision: string;
 };
-export type Result = { items: Message[]; total: number; visible: number };
+export type Result = {
+  items: (MessageSummary & { decision: string })[];
+  total: number;
+  visible: number;
+};
 export type Detail = {
   message: Message;
   decision: string;

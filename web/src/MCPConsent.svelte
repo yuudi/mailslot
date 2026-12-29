@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { app, mailboxName, request, run, type Role } from "./api.svelte";
+  import { app, mailboxName, request, run, type RuleSet } from "./api.svelte";
   import { date, t } from "./locale.svelte";
 
   type ConsentRequest = {
@@ -13,9 +13,9 @@
   };
   let { requestId }: { requestId: string } = $props();
   let consent = $state<ConsentRequest>();
-  let roles = $state<Role[]>([]);
-  let roleId = $state("");
-  let role = $derived(roles.find((r) => r.id === roleId));
+  let ruleSets = $state<RuleSet[]>([]);
+  let ruleSetId = $state("");
+  let ruleSet = $derived(ruleSets.find((r) => r.id === ruleSetId));
   let loading = $state(true);
   let path = $derived("mcp-oauth/requests/" + encodeURIComponent(requestId));
 
@@ -27,11 +27,11 @@
     }
     Promise.all([
       request<ConsentRequest>(path, "GET", undefined, controller.signal),
-      request<Role[]>("roles", "GET", undefined, controller.signal),
+      request<RuleSet[]>("rule-sets", "GET", undefined, controller.signal),
     ])
       .then(([details, options]) => {
         consent = details;
-        roles = options;
+        ruleSets = options;
       })
       .catch(() => {})
       .finally(() => (loading = false));
@@ -39,12 +39,16 @@
   });
 
   function decide(approve: boolean) {
-    if (approve && !role) return;
+    if (approve && !ruleSet) return;
     run(async () => {
       const { redirect_uri } = await request<{ redirect_uri: string }>(
         path,
         "POST",
-        { approve, role_id: role?.id ?? "", role_version: role?.version ?? 0 },
+        {
+          approve,
+          rule_set_id: ruleSet?.id ?? "",
+          rule_set_version: ruleSet?.version ?? 0,
+        },
       );
       location.replace(redirect_uri);
     });
@@ -86,26 +90,25 @@
     }}
   >
     <label>
-      {t("Access role", "访问角色")}
-      <select required bind:value={roleId} disabled={app.busy}>
-        <option value="">{t("Choose a role", "选择角色")}</option>
-        {#each roles as option}<option value={option.id}>
+      {t("Access rule set", "访问规则集")}
+      <select required bind:value={ruleSetId} disabled={app.busy}>
+        <option value="">{t("Choose a rule set", "选择规则集")}</option>
+        {#each ruleSets as option}<option value={option.id}>
             {option.name}
           </option>{/each}
       </select>
     </label>
-    {#if role}
-      {#if role.description}<p>{role.description}</p>{/if}
+    {#if ruleSet}
       <p>
         {t("Mailboxes", "邮箱")} ·
-        {role.all
+        {ruleSet.all
           ? t("All current and future mailboxes", "全部当前及未来邮箱")
-          : role.mailboxes?.map(mailboxName).join(", ") || t("None", "无")}
+          : ruleSet.mailboxes?.map(mailboxName).join(", ") || t("None", "无")}
       </p>
       <p>
         {t(
-          "This role’s rules control which messages and fields the client can read.",
-          "该角色的规则决定客户端可读取的邮件及其字段。",
+          "The selected rule set controls which messages and fields the client can read.",
+          "所选规则集决定客户端可读取的邮件及其字段。",
         )}
       </p>
     {/if}
@@ -113,7 +116,7 @@
       <button type="button" disabled={app.busy} onclick={() => decide(false)}>
         {t("Deny", "拒绝")}
       </button>
-      <button class="primary" disabled={app.busy || !role}>
+      <button class="primary" disabled={app.busy || !ruleSet}>
         {t("Approve", "批准")}
       </button>
     </footer>

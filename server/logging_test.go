@@ -52,8 +52,8 @@ func TestJSONStdoutOmitsMCPSecrets(t *testing.T) {
 			}
 			return w.Body.String()
 		}
-		call("PUT", "/api/roles/default", `{"name":"Default","all":true,"global":{"default":{"kind":"allow"}}}`, "", 200)
-		raw := call("POST", "/api/tokens", `{"name":"log-fixture","role_id":"default"}`, "", 200)
+		call("PUT", "/api/rule-sets/default", `{"name":"Default","all":true,"global":{"default":{"kind":"allow"}}}`, "", 200)
+		raw := call("POST", "/api/tokens", `{"name":"log-fixture","rule_set_id":"default"}`, "", 200)
 		var auth struct{ Token string }
 		if err := json.Unmarshal([]byte(raw), &auth); err != nil || auth.Token == "" {
 			t.Fatal("missing fixture token")
@@ -115,7 +115,7 @@ func TestJSONStdoutOmitsMCPSecrets(t *testing.T) {
 		}
 		switch record["msg"] {
 		case "mcp":
-			if record["tool"] != "search_emails" || record["token"] != "log-fixture" || record["role"] != "Default" {
+			if record["tool"] != "search_emails" || record["token"] != "log-fixture" || record["rule_set"] != "Default" {
 				t.Fatal("missing MCP log metadata", record)
 			}
 			success = success || record["status"] == "success"

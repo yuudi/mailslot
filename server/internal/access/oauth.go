@@ -25,7 +25,7 @@ const oauthScope = "mcp:read"
 const resourceMetadata = "/.well-known/oauth-protected-resource/mcp"
 
 // A grant has one stable tokens row so refreshes preserve cursors, last use,
-// role assignment and revocation. Only the current access digest lives there.
+// rule set assignment and revocation. Only the current access digest lives there.
 const oauthSchema = `
 CREATE TABLE IF NOT EXISTS oauth_clients(
  id TEXT PRIMARY KEY,name TEXT NOT NULL,redirect_uris TEXT NOT NULL,created_at INTEGER NOT NULL
@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS oauth_requests(
 CREATE TABLE IF NOT EXISTS oauth_codes(
  digest BLOB PRIMARY KEY,client_id TEXT NOT NULL REFERENCES oauth_clients(id),
  redirect_uri TEXT NOT NULL,resource TEXT NOT NULL,challenge TEXT NOT NULL,
- role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,role_version INTEGER NOT NULL,expires_at INTEGER NOT NULL
+ rule_set_id TEXT NOT NULL REFERENCES rule_sets(id) ON DELETE CASCADE,rule_set_version INTEGER NOT NULL,expires_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS oauth_grants(
  id TEXT PRIMARY KEY REFERENCES tokens(id) ON DELETE CASCADE,client_id TEXT NOT NULL REFERENCES oauth_clients(id),
@@ -232,7 +232,7 @@ func (s *Service) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 
 var oauthConfirmation = errors.New("oauth_confirmation_required")
 
-// The browser only supplies the decision and selected role. All client and
+// The browser only supplies the decision and selected rule set. All client and
 // callback data comes from the same validated, single-use pending request.
 func (s *Service) oauthConsent(r *http.Request) (any, error) {
 	digest := oauthDigest(r.PathValue("request"))
@@ -247,9 +247,9 @@ func (s *Service) oauthConsent(r *http.Request) (any, error) {
 		return object{"client_name": name, "client_id": client, "redirect_uri": redirect, "resource": resource, "scope": oauthScope, "expires_at": expires}, err
 	}
 	var in struct {
-		Approve *bool  `json:"approve"`
-		Role    string `json:"role_id"`
-		Version int64  `json:"role_version"`
+		Approve        *bool  `json:"approve"`
+		RuleSetID      string `json:"rule_set_id"`
+		RuleSetVersion int64  `json:"rule_set_version"`
 	}
 	if decode(r, &in) != nil || in.Approve == nil {
 		return nil, invalid
@@ -271,9 +271,9 @@ func (s *Service) oauthConsent(r *http.Request) (any, error) {
 	}
 	if *in.Approve {
 		code := oauthSecret()
-		res, err := tx.Exec(`INSERT INTO oauth_codes(digest,client_id,redirect_uri,resource,challenge,role_id,role_version,expires_at)
-		 SELECT ?,?,?,?,?,id,version,unixepoch()+120 FROM roles WHERE id=? AND version=?`,
-			oauthDigest(code), client, redirect, resource, challenge, in.Role, in.Version)
+		res, err := tx.Exec(`INSERT INTO oauth_codes(digest,client_id,redirect_uri,resource,challenge,rule_set_id,rule_set_version,expires_at)
+		 SELECT ?,?,?,?,?,id,version,unixepoch()+120 FROM rule_sets WHERE id=? AND version=?`,
+			oauthDigest(code), client, redirect, resource, challenge, in.RuleSetID, in.RuleSetVersion)
 		if err = affected(res, err); err != nil {
 			return nil, err
 		}

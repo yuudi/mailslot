@@ -1,10 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import ChevronLeft from "@lucide/svelte/icons/chevron-left";
-  import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Search from "@lucide/svelte/icons/search";
   import {
-    type Role,
+    type RuleSet,
     type Result,
     type Detail,
     app,
@@ -17,34 +15,37 @@
   import { t, date, bytes } from "./locale.svelte";
   import Modal from "./Modal.svelte";
   import Preview from "./Preview.svelte";
-  let roles = $state<Role[]>([]),
-    role = $state("default"),
+  import Pagination from "./Pagination.svelte";
+  const pageSize = 20;
+  let ruleSets = $state<RuleSet[]>([]),
+    ruleSet = $state("default"),
     mailbox = $state(""),
     q = $state(""),
     page = $state(1);
   let result = $state<Result>(),
     detail = $state<Detail>();
   let seq = 0;
-  async function search(n = 1) {
+  async function search(n = 1): Promise<void> {
     const id = ++seq;
     const value = await request<Result>(
       "messages?" +
         new URLSearchParams({
-          role_id: role,
+          rule_set_id: ruleSet,
           mailbox_id: mailbox,
           q,
           page: String(n),
-          limit: "20",
+          limit: String(pageSize),
         }),
     );
-    if (seq === id) {
-      result = value;
-      page = n;
-    }
+    if (seq !== id) return;
+    const lastPage = Math.max(1, Math.ceil(value.total / pageSize));
+    if (n > lastPage) return search(lastPage);
+    result = value;
+    page = n;
   }
   onMount(() => {
     load(async () => {
-      roles = await request<Role[]>("roles");
+      ruleSets = await request<RuleSet[]>("rule-sets");
       await search();
     });
   });
@@ -59,14 +60,14 @@
     }}
   >
     <label>
-      {t("Preview role", "预览角色")}<select
-        bind:value={role}
+      {t("Preview rule set", "预览规则集")}<select
+        bind:value={ruleSet}
         onchange={(e) => {
-          role = e.currentTarget.value;
+          ruleSet = e.currentTarget.value;
           load(search);
         }}
       >
-        {#each roles as r}<option value={r.id}>{r.name}</option>{/each}
+        {#each ruleSets as r}<option value={r.id}>{r.name}</option>{/each}
       </select>
     </label>
     <label>
@@ -120,8 +121,8 @@
                         detail = await request<Detail>(
                           "messages/" +
                             m.id +
-                            "?role_id=" +
-                            encodeURIComponent(role),
+                            "?rule_set_id=" +
+                            encodeURIComponent(ruleSet),
                         );
                       })}
                   >
@@ -140,21 +141,12 @@
           </tbody>
         </table>
       </div>
-      <footer>
-        <button
-          aria-label={t("Previous", "上一页")}
-          disabled={page <= 1 || app.busy}
-          onclick={() => run(() => search(page - 1))}
-        >
-          <ChevronLeft />
-        </button>{page} / {Math.ceil(result.total / 20)}<button
-          aria-label={t("Next", "下一页")}
-          disabled={page * 20 >= result.total || app.busy}
-          onclick={() => run(() => search(page + 1))}
-        >
-          <ChevronRight />
-        </button>
-      </footer>
+      <Pagination
+        {page}
+        pages={Math.ceil(result.total / pageSize)}
+        onpage={(n) => run(() => search(n))}
+        disabled={app.busy}
+      />
     {:else}<p class="empty">
         {t("No matching messages.", "无匹配邮件。")}
       </p>{/if}

@@ -29,7 +29,7 @@ type principal struct {
 	id, name       string
 	digest         [32]byte
 	epoch, version int64
-	role           Role
+	ruleSet        RuleSet
 	reads          map[string]string
 }
 type identity struct{}
@@ -38,11 +38,11 @@ func (s *Service) authenticate(ctx context.Context, key string) (principal, erro
 	var p principal
 	var data []byte
 	p.digest = sha256.Sum256([]byte(key))
-	e := s.db.QueryRowContext(ctx, `SELECT t.id,t.name,t.epoch,r.version,r.data FROM tokens t JOIN roles r ON t.role_id=r.id
+	e := s.db.QueryRowContext(ctx, `SELECT t.id,t.name,t.epoch,r.version,r.data FROM tokens t JOIN rule_sets r ON t.rule_set_id=r.id
  LEFT JOIN oauth_grants g ON g.id=t.id
  WHERE t.digest=? AND t.revoked=0 AND (t.expires_at=0 OR t.expires_at>unixepoch())
  AND (g.id IS NULL OR (g.resource=? AND g.expires_at>unixepoch()))`, p.digest[:], s.baseURL+"/mcp").Scan(&p.id, &p.name, &p.epoch, &p.version, &data)
-	if e != nil || json.Unmarshal(data, &p.role) != nil || p.role.compile() != nil {
+	if e != nil || json.Unmarshal(data, &p.ruleSet) != nil || p.ruleSet.compile() != nil {
 		return p, unauthorized
 	}
 	_, e = s.db.ExecContext(ctx, "UPDATE tokens SET last_used=unixepoch() WHERE id=? AND last_used<>unixepoch()", p.id)
@@ -51,15 +51,15 @@ func (s *Service) authenticate(ctx context.Context, key string) (principal, erro
 func (s *Service) valid(ctx context.Context, p principal) bool {
 	// Final check of the entire response in a single SQLite snapshot.
 	// If a mailbox was archived, a message changed or was deleted, or a
-	// role was edited during rendering, none of the old result can escape.
+	// rule set was edited during rendering, none of the old result can escape.
 	var ok int
 	reads, _ := json.Marshal(p.reads)
-	return s.db.QueryRowContext(ctx, `SELECT 1 FROM tokens t JOIN roles r ON t.role_id=r.id
+	return s.db.QueryRowContext(ctx, `SELECT 1 FROM tokens t JOIN rule_sets r ON t.rule_set_id=r.id
  WHERE t.id=? AND t.digest=? AND t.epoch=? AND r.version=? AND t.revoked=0 AND (t.expires_at=0 OR t.expires_at>unixepoch())
  AND NOT EXISTS (
  SELECT 1 FROM json_each(?) j WHERE NOT EXISTS (
  SELECT 1 FROM visibility v JOIN messages m ON m.id=v.message_id JOIN mailboxes b ON b.id=m.mailbox_id
- WHERE v.role_id=r.id AND v.version=r.version AND v.message_id=j.key AND hex(v.generation)=j.value
+ WHERE v.rule_set_id=r.id AND v.version=r.version AND v.message_id=j.key AND hex(v.generation)=j.value
  AND b.status IN ('active','paused')
  ))`, p.id, p.digest[:], p.epoch, p.version, string(reads)).Scan(&ok) == nil
 }
@@ -86,7 +86,7 @@ func add[I any](srv *mcp.Server, s *Service, name, description string, run func(
 				code = e.Error()
 				out = nil
 			}
-			slog.Info("mcp", "token", p.name, "role", p.role.Name, "tool", name, "status", code, "elapsed_ms", time.Since(start).Milliseconds())
+			slog.Info("mcp", "token", p.name, "rule_set", p.ruleSet.Name, "tool", name, "status", code, "elapsed_ms", time.Since(start).Milliseconds())
 			return nil, out, e
 		})
 }
@@ -144,7 +144,7 @@ func (s *Service) refresh(ctx context.Context, p principal, id string) error {
 	}
 	var ids []string
 	for _, b := range boxes {
-		if (id == "" || id == b.ID) && b.Status == "active" && p.role.rulesFor(b.ID).canRead() {
+		if (id == "" || id == b.ID) && b.Status == "active" && p.ruleSet.rulesFor(b.ID).canRead() {
 			ids = append(ids, b.ID)
 		}
 	}
@@ -184,14 +184,14 @@ type record struct {
 
 func (s *Service) read(p principal, id, attachment string) (record, error) {
 	var r record
-	m, b, gen, e := s.message(id, p.role.ID)
+	m, b, gen, e := s.message(id, p.ruleSet.ID)
 	if e != nil && e != sql.ErrNoRows {
 		return r, e
 	}
 	if e != nil || !active(m, b) {
 		return r, missing
 	}
-	a := p.role.decide(m, b, nil)
+	a := p.ruleSet.decide(m, b, nil)
 	if a.Kind == "deny" {
 		return r, missing
 	}

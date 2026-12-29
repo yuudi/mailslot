@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -49,9 +50,10 @@ CREATE TABLE IF NOT EXISTS messages(
  UNIQUE(mailbox_id,remote_id)
 );
 CREATE INDEX IF NOT EXISTS chronological ON messages(received_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS mailbox_chronological ON messages(mailbox_id,received_at DESC,id DESC);
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(id UNINDEXED,content,tokenize='trigram');
 CREATE VIEW IF NOT EXISTS searchable AS SELECT rowid AS rid,id,
- ` + searchContent + ` AS content
+ mailslot_lower(` + searchContent + `) AS content
  FROM messages;
 CREATE TRIGGER IF NOT EXISTS index_insert AFTER INSERT ON messages BEGIN
  INSERT INTO messages_fts(rowid,id,content) SELECT rid,id,content FROM searchable WHERE rid=new.rowid;
@@ -63,15 +65,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS index_delete AFTER DELETE ON messages BEGIN
  DELETE FROM messages_fts WHERE rowid=old.rowid;
 END;
-PRAGMA user_version=1;`
-
-const migrateSearchV2 = `
-DROP VIEW searchable;
-CREATE VIEW searchable AS SELECT rowid AS rid,id,
- mailslot_lower(` + searchContent + `) AS content FROM messages;
-DELETE FROM messages_fts;
-INSERT INTO messages_fts(rowid,id,content) SELECT rid,id,content FROM searchable;
-PRAGMA user_version=2;`
+PRAGMA user_version=3;`
 
 func OpenDB(dir string, v Vault) (db *sql.DB, err error) {
 	abs, e := filepath.Abs(dir)
@@ -120,8 +114,8 @@ func OpenDB(dir string, v Vault) (db *sql.DB, err error) {
 	if e = tx.QueryRow("PRAGMA user_version").Scan(&version); e != nil {
 		return nil, e
 	}
-	if version > 2 {
-		return nil, errors.New("database version is newer than this binary")
+	if version != 0 && version != 3 {
+		return nil, fmt.Errorf("incompatible database schema version %d, expected 3", version)
 	}
 	if version == 0 {
 		if _, e = tx.Exec(schema); e != nil {
@@ -141,11 +135,6 @@ func OpenDB(dir string, v Vault) (db *sql.DB, err error) {
 	}
 	if p, e := v.Open(encoded); e != nil || string(p) != "mailslot/v1" {
 		return nil, errors.New("MASTER_KEY does not match database")
-	}
-	if version < 2 {
-		if _, e = tx.Exec(migrateSearchV2); e != nil {
-			return nil, e
-		}
 	}
 	return db, tx.Commit()
 }

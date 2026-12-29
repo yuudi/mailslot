@@ -16,23 +16,23 @@ import (
 // transaction and discard its results if a concurrent edit superseded them.
 const visibilitySchema = `
 CREATE TABLE IF NOT EXISTS visibility(
- role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+ rule_set_id TEXT NOT NULL REFERENCES rule_sets(id) ON DELETE CASCADE,
  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
  version INTEGER NOT NULL,
  generation BLOB NOT NULL DEFAULT (randomblob(16)),
  action TEXT,
- PRIMARY KEY(role_id,message_id)
+ PRIMARY KEY(rule_set_id,message_id)
 );
-CREATE INDEX IF NOT EXISTS visibility_dirty ON visibility(role_id,message_id) WHERE action IS NULL;
+CREATE INDEX IF NOT EXISTS visibility_dirty ON visibility(rule_set_id,message_id) WHERE action IS NULL;
 CREATE INDEX IF NOT EXISTS visibility_message ON visibility(message_id);
-CREATE TRIGGER IF NOT EXISTS visibility_new_role AFTER INSERT ON roles BEGIN
- INSERT INTO visibility(role_id,message_id,version) SELECT new.id,id,new.version FROM messages;
+CREATE TRIGGER IF NOT EXISTS visibility_new_rule_set AFTER INSERT ON rule_sets BEGIN
+ INSERT INTO visibility(rule_set_id,message_id,version) SELECT new.id,id,new.version FROM messages;
 END;
-CREATE TRIGGER IF NOT EXISTS visibility_edit_role AFTER UPDATE ON roles BEGIN
- UPDATE visibility SET version=new.version,action=NULL,generation=randomblob(16) WHERE role_id=new.id;
+CREATE TRIGGER IF NOT EXISTS visibility_edit_rule_set AFTER UPDATE ON rule_sets BEGIN
+ UPDATE visibility SET version=new.version,action=NULL,generation=randomblob(16) WHERE rule_set_id=new.id;
 END;
 CREATE TRIGGER IF NOT EXISTS visibility_new_message AFTER INSERT ON messages BEGIN
- INSERT INTO visibility(role_id,message_id,version) SELECT id,new.id,version FROM roles;
+ INSERT INTO visibility(rule_set_id,message_id,version) SELECT id,new.id,version FROM rule_sets;
 END;
 CREATE TRIGGER IF NOT EXISTS visibility_edit_message AFTER UPDATE ON messages BEGIN
  UPDATE visibility SET action=NULL,generation=randomblob(16) WHERE message_id=new.id;
@@ -40,8 +40,8 @@ END;
 CREATE TRIGGER IF NOT EXISTS visibility_edit_address AFTER UPDATE OF address ON mailboxes WHEN old.address<>new.address BEGIN
  UPDATE visibility SET action=NULL,generation=randomblob(16) WHERE message_id IN (SELECT id FROM messages WHERE mailbox_id=new.id);
 END;
-INSERT OR IGNORE INTO visibility(role_id,message_id,version)
- SELECT r.id,m.id,r.version FROM roles r CROSS JOIN messages m
+INSERT OR IGNORE INTO visibility(rule_set_id,message_id,version)
+ SELECT r.id,m.id,r.version FROM rule_sets r CROSS JOIN messages m
  WHERE NOT EXISTS (SELECT 1 FROM metadata WHERE key='visibility_v1');
 INSERT OR IGNORE INTO metadata(key,value) VALUES('visibility_v1',1);
 `
@@ -73,34 +73,34 @@ func Run(ctx context.Context, db *sql.DB) {
 }
 
 func indexBatch(ctx context.Context, db *sql.DB) (int, error) {
-	rows, err := db.QueryContext(ctx, `SELECT v.role_id,v.generation,r.data,m.data,b.address
- FROM visibility v JOIN roles r ON r.id=v.role_id JOIN messages m ON m.id=v.message_id
+	rows, err := db.QueryContext(ctx, `SELECT v.rule_set_id,v.generation,r.data,m.data,b.address
+ FROM visibility v JOIN rule_sets r ON r.id=v.rule_set_id JOIN messages m ON m.id=v.message_id
  JOIN mailboxes b ON b.id=m.mailbox_id
- WHERE v.action IS NULL ORDER BY v.role_id,v.message_id LIMIT 64`)
+ WHERE v.action IS NULL ORDER BY v.rule_set_id,v.message_id LIMIT 64`)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
 	type result struct {
-		role, id, kind string
-		generation     []byte
+		ruleSet, id, kind string
+		generation        []byte
 	}
 	var batch []result
-	var role Role
+	var ruleSet RuleSet
 	for rows.Next() {
 		var v result
-		var roleData, messageData []byte
+		var ruleSetData, messageData []byte
 		var m model.Message
 		var b model.Mailbox
-		if err = rows.Scan(&v.role, &v.generation, &roleData, &messageData, &b.Address); err != nil {
+		if err = rows.Scan(&v.ruleSet, &v.generation, &ruleSetData, &messageData, &b.Address); err != nil {
 			return 0, err
 		}
-		if role.ID != v.role {
-			role = Role{}
-			if err = json.Unmarshal(roleData, &role); err != nil {
+		if ruleSet.ID != v.ruleSet {
+			ruleSet = RuleSet{}
+			if err = json.Unmarshal(ruleSetData, &ruleSet); err != nil {
 				return 0, err
 			}
-			if err = role.compile(); err != nil {
+			if err = ruleSet.compile(); err != nil {
 				return 0, err
 			}
 		}
@@ -109,7 +109,7 @@ func indexBatch(ctx context.Context, db *sql.DB) (int, error) {
 		}
 		b.ID = m.MailboxID
 		v.id = m.ID
-		v.kind = role.decide(m, b, nil).Kind
+		v.kind = ruleSet.decide(m, b, nil).Kind
 		batch = append(batch, v)
 	}
 	if err = rows.Err(); err != nil || len(batch) == 0 {
@@ -120,13 +120,13 @@ func indexBatch(ctx context.Context, db *sql.DB) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.PrepareContext(ctx, "UPDATE visibility SET action=? WHERE role_id=? AND message_id=? AND generation=?")
+	stmt, err := tx.PrepareContext(ctx, "UPDATE visibility SET action=? WHERE rule_set_id=? AND message_id=? AND generation=?")
 	if err != nil {
 		return 0, err
 	}
 	defer stmt.Close()
 	for _, v := range batch {
-		if _, err = stmt.ExecContext(ctx, v.kind, v.role, v.id, v.generation); err != nil {
+		if _, err = stmt.ExecContext(ctx, v.kind, v.ruleSet, v.id, v.generation); err != nil {
 			return 0, err
 		}
 	}

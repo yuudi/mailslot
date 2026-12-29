@@ -53,15 +53,19 @@ test("embedded admin panel with an isolated data directory", async (t) => {
     executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium",
   });
   t.after(() => browser.close());
-  const p = await browser.newPage();
+  const p = await browser.newPage({ locale: "zh-TW" });
   const cdp = await p.context().newCDPSession(p);
   await cdp.send("Emulation.setTimezoneOverride", {
     timezoneId: "Asia/Shanghai",
   });
   const errors = [];
+  let cancelClear = false;
   p.on("pageerror", (e) => errors.push(e.message));
   p.on("dialog", (d) => {
-    if (d.message().includes("local messages outside the new scope"))
+    if (
+      cancelClear ||
+      d.message().includes("local messages outside the new scope")
+    )
       return d.dismiss();
     return d.accept();
   });
@@ -70,11 +74,26 @@ test("embedded admin panel with an isolated data directory", async (t) => {
   const nav = (name) => p.getByRole("link", { name, exact: true }).click();
   const see = (name) => p.getByText(name, { exact: true }).waitFor();
   await p.goto(origin);
+  await see("管理员登录");
+  assert.equal(
+    await p.evaluate(() => localStorage.getItem("language")),
+    "zh-CN",
+  );
+  await btn("English").click();
+  await p.reload();
+  await see("Admin sign in");
+  const icon = await p.locator('link[rel="icon"]').getAttribute("href");
+  const favicon = await fetch(new URL(icon, origin));
+  assert.equal(favicon.status, 200);
+  assert.match(favicon.headers.get("content-type"), /^image\/svg\+xml/);
   await p.locator("input[type=password]").fill(password);
   await btn("Sign in").click();
   await p.getByRole("heading", { name: "Overview" }).waitFor();
-  await nav("Roles & rules");
-  await btn("Create role").click();
+  const manage = p.getByRole("link", { name: "Manage mailboxes", exact: true });
+  await manage.waitFor();
+  assert.equal(await manage.locator("svg").count(), 0);
+  await nav("Rule sets");
+  await btn("Create rule set").click();
   await p.getByLabel("Name", { exact: true }).fill("Example");
   await p.getByLabel("Include all current").check();
   await btn("+ Add rule").click();
@@ -82,7 +101,7 @@ test("embedded admin panel with an isolated data directory", async (t) => {
   await p.getByLabel("Value").fill("OTP");
   await p.getByLabel("Action").first().selectOption("partial");
   await p.getByLabel("Subject", { exact: true }).check();
-  await btn("Save role").click();
+  await btn("Save rule set").click();
   await see("Example");
   await nav("MCP access");
   await btn("Create token").click();
@@ -136,7 +155,7 @@ test("embedded admin panel with an isolated data directory", async (t) => {
   await p.waitForURL(callback + "**");
   assert.equal(new URL(p.url()).searchParams.get("error"), "access_denied");
   await p.goto(authorize);
-  await p.getByLabel("Access role").selectOption("default");
+  await p.getByLabel("Access rule set").selectOption("default");
   await btn("Approve").click();
   await p.waitForURL(callback + "**");
   const result = new URL(p.url()).searchParams;
@@ -172,8 +191,22 @@ test("embedded admin panel with an isolated data directory", async (t) => {
   });
   assert.equal(revoked.status, 401);
   await nav("Settings");
+  const attachment = p.getByLabel("Max attachment (MB)");
+  const cache = p.getByLabel("Active cache limit (MB)");
+  assert.equal(await attachment.inputValue(), "25");
+  assert.equal(await cache.inputValue(), "5120");
+  await attachment.fill("12.5");
+  await cache.fill("32.25");
+  const settingsRequest = p.waitForRequest(
+    (r) => r.url() === origin + "/api/settings" && r.method() === "PUT",
+  );
   await btn("Save settings").click();
+  const settings = (await settingsRequest).postDataJSON();
+  assert.equal(settings.max_attachment, 12.5 * 1024 ** 2);
+  assert.equal(settings.max_cache, 32.25 * 1024 ** 2);
   await see("Settings saved");
+  assert.equal(await attachment.inputValue(), "12.5");
+  assert.equal(await cache.inputValue(), "32.25");
   await nav("Messages");
   await see("No matching messages.");
   await nav("Mailboxes");
@@ -195,6 +228,9 @@ test("embedded admin panel with an isolated data directory", async (t) => {
   const db = new DatabaseSync(join(dir, "data", "mailslot.db"));
   t.after(() => db.close());
   db.exec("PRAGMA busy_timeout=10000");
+  db.function("mailslot_lower", { deterministic: true }, (s) =>
+    s.toLowerCase(),
+  );
   const originalBox = db.prepare("SELECT id, start_utc FROM mailboxes").get();
   assert.equal(
     originalBox.start_utc,
@@ -207,15 +243,19 @@ test("embedded admin panel with an isolated data directory", async (t) => {
     text: "Retained local body",
     received_at: Date.parse("2024-01-02T02:00:00Z") / 1000,
   };
-  db.prepare(
+  const insertMessage = db.prepare(
     "INSERT INTO messages(id, mailbox_id, remote_id, received_at, data) VALUES (?, ?, ?, ?, ?)",
-  ).run(
-    message.id,
-    originalBox.id,
-    "fixture-upstream",
-    message.received_at,
-    JSON.stringify(message),
   );
+  function insert(m) {
+    insertMessage.run(
+      m.id,
+      m.mailbox_id,
+      m.id,
+      m.received_at,
+      JSON.stringify(m),
+    );
+  }
+  insert(message);
   await cdp.send("Emulation.setTimezoneOverride", {
     timezoneId: "America/Los_Angeles",
   });
@@ -240,8 +280,133 @@ test("embedded admin panel with an isolated data directory", async (t) => {
   await btn("Edit").click();
   assert.equal(await date.inputValue(), "2024-01-01");
   await btn("Close").click();
+
+  // Local totals include mail hidden by the default rule set.
+  for (let n = 1; n <= 40; n++) {
+    insert({
+      ...message,
+      id: "sample-" + n,
+      subject: "Sample " + n,
+      received_at: message.received_at + n,
+    });
+  }
+  const count = (value) =>
+    p
+      .getByRole("row")
+      .filter({ hasText: "user@example.com" })
+      .getByRole("cell", { name: String(value), exact: true })
+      .waitFor();
+  await nav("Overview");
+  await count(41);
+  await nav("Mailboxes");
+  await count(41);
+  await nav("Messages");
+  await btn("Sample 40").waitFor();
+  await btn("Page 2").click();
+  await btn("Sample 20").waitFor();
+  const jump = p.getByLabel("Page number");
+  await jump.fill("4");
+  assert.equal(await btn("Go to page").isDisabled(), true);
+  await jump.fill("3");
+  await jump.press("Enter");
+  await btn("Retained message").waitFor();
+
+  await nav("Rule sets");
+  const editExample = p
+    .getByRole("row")
+    .filter({ hasText: "Example" })
+    .getByRole("button", { name: "Edit & test" });
+  await editExample.click();
+  const dialog = p.getByRole("dialog");
+  const recent = dialog.getByRole("listitem");
+  await see("Sample 40");
+  assert.equal(await recent.count(), 10);
+  await see("Sample 31");
+  const form = dialog.locator("form").first();
+  const panelTitle = dialog.getByText("Test draft on local mail");
+  assert.ok(
+    (await panelTitle.boundingBox()).x >
+      (await form.boundingBox()).x + (await form.boundingBox()).width,
+  );
+  await p.setViewportSize({ width: 375, height: 812 });
+  assert.ok(
+    (await panelTitle.boundingBox()).y >
+      (await form.boundingBox()).y + (await form.boundingBox()).height,
+  );
+  assert.ok(await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth));
+  await p.setViewportSize({ width: 1280, height: 720 });
+  await btn("Page 2").click();
+  await see("Sample 30");
+  await dialog.getByText("Sample 21", { exact: true }).click();
+  await see("Test · No match");
+  assert.ok(
+    await panelTitle.evaluate((el) => {
+      const { x, y } = el.getBoundingClientRect();
+      return document.elementFromPoint(x + 1, y + 1) === el;
+    }),
+  );
+  await p.getByLabel("Search local mail").fill("Retained message");
+  await btn("Find messages").click();
+  await dialog.getByText("Retained message", { exact: true }).click();
+  await see("Test · No match");
+  await p.getByLabel("Value").fill("Retained");
+  await see("Test · Matched");
+  await dialog.getByRole("heading", { name: "Rule test Partial" }).waitFor();
+
+  const perMailbox = p.getByLabel("Customize rules by mailbox");
+  assert.equal(await perMailbox.isChecked(), false);
+  await perMailbox.check();
+  const globalTab = p.getByRole("tab", { name: "Global" });
+  const boxTab = p.getByRole("tab", { name: "user@example.com" });
+  assert.equal(await globalTab.getAttribute("aria-selected"), "true");
+  await boxTab.click();
+  assert.equal(await p.getByLabel("Inherit global rules").isChecked(), true);
+  assert.equal(await p.getByLabel("Value").count(), 0);
+  await p
+    .getByRole("tabpanel")
+    .getByText("Retained", { exact: true })
+    .waitFor();
+  await p.getByLabel("Independent rules").check();
+  assert.equal(await p.getByLabel("Value").inputValue(), "Retained");
+  await p.getByLabel("Value").fill("Discard me");
+  await p.getByLabel("Inherit global rules").check();
+  await p.getByLabel("Independent rules").check();
+  assert.equal(await p.getByLabel("Value").inputValue(), "Retained");
+  await p.getByLabel("Value").fill("Independent");
+  await globalTab.click();
+  assert.equal(await p.getByLabel("Value").inputValue(), "Retained");
+  await btn("Save rule set").click();
+  await dialog.waitFor({ state: "hidden" });
+  const readExample = () =>
+    JSON.parse(
+      db
+        .prepare("SELECT data FROM rule_sets WHERE data->>'name' = 'Example'")
+        .get().data,
+    );
+  assert.equal(readExample().per_mailbox, true);
+  assert.equal(
+    readExample().overrides[originalBox.id].rules[0].conditions[0].value,
+    "Independent",
+  );
+  await editExample.click();
+  await boxTab.click();
+  cancelClear = true;
+  await perMailbox.click();
+  cancelClear = false;
+  assert.equal(await perMailbox.isChecked(), true);
+  assert.equal(await p.getByLabel("Value").inputValue(), "Independent");
+  await perMailbox.uncheck();
+  assert.equal(await boxTab.count(), 0);
+  assert.equal(await p.getByLabel("Value").inputValue(), "Retained");
+  await btn("Save rule set").click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(readExample().per_mailbox, false);
+  assert.deepEqual(readExample().overrides, {});
+  db.exec("DELETE FROM messages WHERE id LIKE 'sample-%'");
+  await nav("Mailboxes");
   await btn("Archive").click();
   await btn("Restore").waitFor();
+  await count(1);
   await nav("Messages");
   await p
     .locator("label", { hasText: /^Mailbox/ })

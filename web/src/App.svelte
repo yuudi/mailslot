@@ -17,7 +17,7 @@
   import Dashboard from "./Dashboard.svelte";
   import Mailboxes from "./Mailboxes.svelte";
   import Messages from "./Messages.svelte";
-  import Roles from "./Roles.svelte";
+  import RuleSets from "./RuleSets.svelte";
   import Tokens from "./Tokens.svelte";
   import MCPConsent from "./MCPConsent.svelte";
   import Preferences from "./Preferences.svelte";
@@ -25,7 +25,7 @@
     ["overview", t("Overview", "概览"), LayoutDashboard, Dashboard],
     ["mailboxes", t("Mailboxes", "邮箱"), Inbox, Mailboxes],
     ["messages", t("Messages", "邮件"), Mail, Messages],
-    ["roles", t("Roles & rules", "角色与规则"), ShieldCheck, Roles],
+    ["rule-sets", t("Rule sets", "规则集"), ShieldCheck, RuleSets],
     ["tokens", t("MCP access", "MCP 接入"), KeyRound, Tokens],
     ["settings", t("Settings", "系统设置"), Settings, Preferences],
   ] as const);
@@ -95,6 +95,7 @@
 {/snippet}
 {#snippet language()}
   <button
+    type="button"
     class="ghost"
     onclick={() => (locale.value = locale.value === "en" ? "zh-CN" : "en")}
   >

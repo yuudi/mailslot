@@ -1,12 +1,19 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Plus from "@lucide/svelte/icons/plus";
-  import { type Role, app, request, run, load, stateName } from "./api.svelte";
+  import {
+    type RuleSet,
+    app,
+    request,
+    run,
+    load,
+    stateName,
+  } from "./api.svelte";
   import { t, date } from "./locale.svelte";
   import Modal from "./Modal.svelte";
   type Credential = {
     id: string;
-    role_id: string;
+    rule_set_id: string;
     created_at: number;
     last_used: number;
     expires_at: number;
@@ -19,11 +26,11 @@
     redirect_uri: string;
   };
   let grants = $state<Grant[]>([]);
-  let roles = $state<Role[]>([]),
+  let ruleSets = $state<RuleSet[]>([]),
     tokens = $state<Token[]>([]);
   let creating = $state(false),
     name = $state(""),
-    role = $state("default"),
+    ruleSet = $state("default"),
     expiry = $state(""),
     secret = $state("");
   async function update() {
@@ -34,7 +41,7 @@
   }
   onMount(() => {
     load(async () => {
-      roles = await request<Role[]>("roles");
+      ruleSets = await request<RuleSet[]>("rule-sets");
       await update();
     });
   });
@@ -42,7 +49,7 @@
     secret = (
       await request<{ token: string }>("tokens", "POST", {
         name,
-        role_id: role,
+        rule_set_id: ruleSet,
         expires_at: expiry ? Math.floor(new Date(expiry).valueOf() / 1000) : 0,
       })
     ).token;
@@ -53,24 +60,24 @@
     return ("client_id" in item ? "mcp-oauth/grants/" : "tokens/") + item.id;
   }
   function reassign(item: Token | Grant, select: HTMLSelectElement) {
-    const next = roles.find((r) => r.id === select.value);
-    select.value = item.role_id;
-    if (!next || next.id === item.role_id) return;
+    const next = ruleSets.find((r) => r.id === select.value);
+    select.value = item.rule_set_id;
+    if (!next || next.id === item.rule_set_id) return;
     const oauth = "client_id" in item;
     const message = oauth
       ? t(
-          `Grant this client access as “${next.name}”? This may expose more mail and will invalidate existing cursors.`,
-          `确认授权此客户端使用「${next.name}」角色？这可能让它读取更多邮件，并会使现有游标失效。`,
+          `Grant this client access under the “${next.name}” rule set? This may expose more mail and will invalidate existing cursors.`,
+          `确认授权此客户端使用「${next.name}」规则集？这可能让它读取更多邮件，并会使现有游标失效。`,
         )
       : t(
-          "Changing roles invalidates existing cursors. Continue?",
-          "改绑角色会使旧游标失效，确定继续？",
+          "Changing rule sets invalidates existing cursors. Continue?",
+          "改绑规则集会使旧游标失效，确定继续？",
         );
     if (confirm(message))
       run(async () => {
         await request(endpoint(item), "PUT", {
-          role_id: next.id,
-          ...(oauth ? { role_version: next.version, confirm: true } : {}),
+          rule_set_id: next.id,
+          ...(oauth ? { rule_set_version: next.version, confirm: true } : {}),
         });
         await update();
       });
@@ -96,7 +103,7 @@
     <table>
       <thead>
         <tr>
-          {#each [t("Name", "名称"), t("Role", "角色"), t("Status", "状态"), t("Created", "创建时间"), t("Last used", "最近使用"), t("Expires", "到期时间"), ""] as heading}<th>
+          {#each [t("Name", "名称"), t("Rule set", "规则集"), t("Status", "状态"), t("Created", "创建时间"), t("Last used", "最近使用"), t("Expires", "到期时间"), ""] as heading}<th>
               {heading}
             </th>{/each}
         </tr>
@@ -115,12 +122,12 @@
             </td>
             <td>
               <select
-                aria-label={t("Role", "角色")}
-                value={token.role_id}
+                aria-label={t("Rule set", "规则集")}
+                value={token.rule_set_id}
                 disabled={app.busy || token.status !== "active"}
                 onchange={(e) => reassign(token, e.currentTarget)}
               >
-                {#each roles as r}<option value={r.id}>
+                {#each ruleSets as r}<option value={r.id}>
                     {r.name}
                   </option>{/each}
               </select>
@@ -152,8 +159,8 @@
   <h2>{t("OAuth grants", "OAuth 授权")}</h2>
   <p>
     {t(
-      "For clients with OAuth dynamic registration, connect over Streamable HTTP and choose a role in the browser. Remote connections require HTTPS.",
-      "支持 OAuth 动态注册的客户端可通过 Streamable HTTP 连接，在浏览器中选择角色。远程连接需要 HTTPS。",
+      "For clients with OAuth dynamic registration, connect over Streamable HTTP and choose a rule set in the browser. Remote connections require HTTPS.",
+      "支持 OAuth 动态注册的客户端可通过 Streamable HTTP 连接，在浏览器中选择规则集。远程连接需要 HTTPS。",
     )}
   </p>
   <code>{app.session?.base_url}/mcp</code>
@@ -171,7 +178,7 @@
       onclick={() => {
         creating = true;
         name = expiry = "";
-        role = "default";
+        ruleSet = "default";
       }}
     >
       <Plus />{t("Create token", "创建令牌")}
@@ -207,8 +214,8 @@
     >
       <label>{t("Name", "名称")}<input required bind:value={name} /></label>
       <label>
-        {t("Role", "角色")}<select bind:value={role}>
-          {#each roles as r}<option value={r.id}>{r.name}</option>{/each}
+        {t("Rule set", "规则集")}<select bind:value={ruleSet}>
+          {#each ruleSets as r}<option value={r.id}>{r.name}</option>{/each}
         </select>
       </label>
       <label>

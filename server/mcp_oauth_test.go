@@ -184,24 +184,24 @@ func (f *oauthFixture) requestPath(client string) string {
 	return "/api/mcp-oauth/requests/" + url.PathEscape(params.Get("request"))
 }
 
-type oauthRole struct {
+type oauthRuleSet struct {
 	ID      string `json:"id"`
 	Version int64  `json:"version"`
 }
 
-func (f *oauthFixture) role(id string) oauthRole {
+func (f *oauthFixture) ruleSet(id string) oauthRuleSet {
 	f.t.Helper()
-	res := f.admin("GET", "/api/roles", "", 200)
-	for _, role := range oauthJSON[[]oauthRole](f.t, res) {
-		if role.ID == id {
-			if role.Version <= 0 {
-				f.t.Fatalf("missing version for role %s", id)
+	res := f.admin("GET", "/api/rule-sets", "", 200)
+	for _, ruleSet := range oauthJSON[[]oauthRuleSet](f.t, res) {
+		if ruleSet.ID == id {
+			if ruleSet.Version <= 0 {
+				f.t.Fatalf("missing version for rule set %s", id)
 			}
-			return role
+			return ruleSet
 		}
 	}
-	f.t.Fatalf("missing role %s", id)
-	return oauthRole{}
+	f.t.Fatalf("missing rule set %s", id)
+	return oauthRuleSet{}
 }
 
 func oauthBody(t *testing.T, payload any) string {
@@ -213,10 +213,10 @@ func oauthBody(t *testing.T, payload any) string {
 	return string(data)
 }
 
-func (f *oauthFixture) consent(path string, approve bool, role oauthRole) url.Values {
+func (f *oauthFixture) consent(path string, approve bool, ruleSet oauthRuleSet) url.Values {
 	f.t.Helper()
 	res := f.admin("POST", path, oauthBody(f.t, map[string]any{
-		"approve": approve, "role_id": role.ID, "role_version": role.Version,
+		"approve": approve, "rule_set_id": ruleSet.ID, "rule_set_version": ruleSet.Version,
 	}), 200)
 	result := oauthJSON[struct {
 		Redirect string `json:"redirect_uri"`
@@ -387,10 +387,10 @@ func TestMCPOAuthConsentAndExchange(t *testing.T) {
 	if details["client_id"] != client || details["client_name"] != "Example" || details["redirect_uri"] != oauthRedirect || details["resource"] != oauthResource || details["scope"] != "mcp:read" {
 		t.Fatal(details)
 	}
-	f.consent(path, false, oauthRole{})
+	f.consent(path, false, oauthRuleSet{})
 	f.admin("POST", path, `{"approve":false}`, 404)
-	role := f.role("default")
-	code := f.consent(f.requestPath(client), true, role).Get("code")
+	ruleSet := f.ruleSet("default")
+	code := f.consent(f.requestPath(client), true, ruleSet).Get("code")
 	for k, v := range map[string]string{
 		"client_id": f.register("Other"), "code_verifier": strings.Repeat("a", 43), "redirect_uri": "http://localhost:5678/cb",
 		"resource": "https://other.example/mcp", "scope": "mcp:write",
@@ -410,11 +410,11 @@ func TestMCPOAuthConsentAndExchange(t *testing.T) {
 	f.mcp(tok.Access, "tools/list", "{}", 401)
 	f.form("/oauth/token", oauthRefresh(client, tok.Refresh), 400)
 
-	// Editing the role between review, approval and redemption must fail closed.
+	// Editing the rule set between review, approval and redemption must fail closed.
 	pending := f.requestPath(client)
-	code = f.consent(f.requestPath(client), true, role).Get("code")
-	f.admin("PUT", "/api/roles/default", `{"name":"Edited"}`, 200)
-	f.admin("POST", pending, `{"approve":true,"role_id":"default","role_version":1}`, 404)
+	code = f.consent(f.requestPath(client), true, ruleSet).Get("code")
+	f.admin("PUT", "/api/rule-sets/default", `{"name":"Edited"}`, 200)
+	f.admin("POST", pending, `{"approve":true,"rule_set_id":"default","rule_set_version":1}`, 404)
 	f.form("/oauth/token", oauthExchange(client, code), 400)
 }
 
@@ -429,7 +429,7 @@ func (f *oauthFixture) grantID() string {
 
 func (f *oauthFixture) issue(client string) oauthTokens {
 	f.t.Helper()
-	code := f.consent(f.requestPath(client), true, f.role("default")).Get("code")
+	code := f.consent(f.requestPath(client), true, f.ruleSet("default")).Get("code")
 	return f.token(oauthExchange(client, code))
 }
 
@@ -451,7 +451,7 @@ func TestMCPOAuthGrantAndCursors(t *testing.T) {
 	if body := f.admin("GET", "/api/tokens", "", 200).Body.String(); strings.TrimSpace(body) != "[]" {
 		t.Fatal(body)
 	}
-	f.admin("PUT", "/api/tokens/"+id, `{"role_id":"default"}`, 404)
+	f.admin("PUT", "/api/tokens/"+id, `{"rule_set_id":"default"}`, 404)
 	f.admin("DELETE", "/api/tokens/"+id, "", 404)
 	const changes = `{"name":"get_email_changes","arguments":{"since":"1970-01-01"}}`
 	page := f.mcp(tok.Access, "tools/call", changes, 200)
@@ -472,15 +472,15 @@ func TestMCPOAuthGrantAndCursors(t *testing.T) {
 		t.Fatal(body)
 	}
 	const partial = `{"name":"Reader","all":true,"global":{"default":{"kind":"partial","fields":["subject"]}}}`
-	f.admin("PUT", "/api/roles/default", partial, 409)
-	f.admin("PUT", "/api/roles/default?confirm_oauth=true", partial, 200)
+	f.admin("PUT", "/api/rule-sets/default", partial, 409)
+	f.admin("PUT", "/api/rule-sets/default?confirm_oauth=true", partial, 200)
 	body := f.mcp(next.Access, "tools/call", changes, 200).Body.String()
 	if !strings.Contains(body, "visible") || strings.Contains(body, "private body") {
 		t.Fatal(body)
 	}
-	role := oauthJSON[oauthRole](t, f.admin("POST", "/api/roles/default/duplicate", `{"name":"Copy"}`, 200))
+	ruleSet := oauthJSON[oauthRuleSet](t, f.admin("POST", "/api/rule-sets/default/duplicate", `{"name":"Copy"}`, 200))
 	path := "/api/mcp-oauth/grants/" + id
-	change := map[string]any{"role_id": role.ID, "role_version": role.Version}
+	change := map[string]any{"rule_set_id": ruleSet.ID, "rule_set_version": ruleSet.Version}
 	f.admin("PUT", path, oauthBody(t, change), 400)
 	change["confirm"] = true
 	f.admin("PUT", path, oauthBody(t, change), 200)
@@ -488,7 +488,7 @@ func TestMCPOAuthGrantAndCursors(t *testing.T) {
 		t.Fatal(body)
 	}
 	next = f.token(oauthRefresh(client, next.Refresh))
-	f.admin("DELETE", "/api/roles/"+role.ID+"?confirm=true", "", 200)
+	f.admin("DELETE", "/api/rule-sets/"+ruleSet.ID+"?confirm=true", "", 200)
 	f.mcp(next.Access, "tools/list", "{}", 401)
 	f.form("/oauth/token", oauthRefresh(client, next.Refresh), 400)
 }
@@ -547,7 +547,7 @@ func TestMCPOAuthGoSDK(t *testing.T) {
 			oauthStatus(t, res, 302)
 			fragment := oauthLocation(t, res.Header().Get("Location")).Fragment
 			path := "/api/mcp-oauth/requests/" + strings.TrimPrefix(fragment, "oauth?request=")
-			decision := f.admin("POST", path, `{"approve":true,"role_id":"default","role_version":1}`, 200)
+			decision := f.admin("POST", path, `{"approve":true,"rule_set_id":"default","rule_set_version":1}`, 200)
 			q := oauthLocation(t, oauthJSON[map[string]string](t, decision)["redirect_uri"]).Query()
 			return &auth.AuthorizationResult{Code: q.Get("code"), State: q.Get("state"), Iss: q.Get("iss")}, nil
 		},
@@ -587,8 +587,8 @@ func TestMCPOAuthExpiryAndRestart(t *testing.T) {
 	path := f.requestPath(client)
 	expire("UPDATE oauth_requests SET expires_at=unixepoch()")
 	f.admin("GET", path, "", 404)
-	f.admin("POST", path, `{"approve":true,"role_id":"default","role_version":1}`, 404)
-	code := f.consent(f.requestPath(client), true, f.role("default")).Get("code")
+	f.admin("POST", path, `{"approve":true,"rule_set_id":"default","rule_set_version":1}`, 404)
+	code := f.consent(f.requestPath(client), true, f.ruleSet("default")).Get("code")
 	expire("UPDATE oauth_codes SET expires_at=unixepoch()")
 	f.form("/oauth/token", oauthExchange(client, code), 400)
 	tok := f.issue(client)
@@ -622,7 +622,7 @@ func TestMCPOAuthExpiryAndRestart(t *testing.T) {
 func TestMCPOAuthConcurrentCodeExchange(t *testing.T) {
 	f := newOAuthFixture(t)
 	client := f.register("Single-use code")
-	code := f.consent(f.requestPath(client), true, f.role("default")).Get("code")
+	code := f.consent(f.requestPath(client), true, f.ruleSet("default")).Get("code")
 	body := oauthExchange(client, code).Encode()
 	codes := make(chan int, 2)
 	for range 2 {
