@@ -1,0 +1,667 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mailslot — Self-Hosted Read-Only Mail Aggregator &amp; MCP Server</title>
+  <meta name="description" content="Mailslot is a self-hosted, read-only mail aggregator for personal use. Connect Gmail, Outlook, Microsoft 365, or IMAP mailboxes and expose scoped mail to AI agents via MCP with custom filtering rules.">
+  <meta name="keywords" content="Mailslot, MCP, Model Context Protocol, email MCP server, self-hosted mail aggregator, Gmail MCP, Outlook MCP, Microsoft 365 MCP, IMAP MCP, custom filtering rules, AI agent email">
+  <meta name="robots" content="index, follow">
+  <meta name="theme-color" content="#006e61">
+  <link rel="canonical" href="https://yuudi.github.io/mailslot/">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Mailslot">
+  <meta property="og:title" content="Mailslot — Self-Hosted Read-Only Mail Aggregator &amp; MCP Server">
+  <meta property="og:description" content="Connect Gmail, Outlook, Microsoft 365, or IMAP in one dashboard and give AI agents read-only MCP access controlled by custom filtering rules.">
+  <meta property="og:url" content="https://yuudi.github.io/mailslot/">
+  <meta property="og:image" content="https://raw.githubusercontent.com/yuudi/mailslot/master/docs/medias/overview.svg">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Mailslot — Self-Hosted Read-Only Mail Aggregator &amp; MCP Server">
+  <meta name="twitter:description" content="Self-hosted, read-only mail aggregator with custom filtering rules and a shared MCP endpoint for AI agents.">
+  <meta name="twitter:image" content="https://raw.githubusercontent.com/yuudi/mailslot/master/docs/medias/overview.svg">
+
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' width='26' height='32' rx='3' fill='%23006e61'/%3E%3Crect x='6' y='9' width='20' height='7' rx='2' fill='%2390d8c7'/%3E%3Cpath d='M8 12h16v2H8z' fill='%2310383c'/%3E%3Cpath d='M9 13h14v9H9z' fill='%23fff'/%3E%3Cpath d='m9 13 7 5 7-5' fill='none' stroke='%23006e61' stroke-width='1.6'/%3E%3Ccircle cx='24' cy='26' r='2' fill='%23ffcc73'/%3E%3C/svg%3E">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Mailslot",
+    "applicationCategory": "CommunicationApplication",
+    "operatingSystem": "Linux, macOS, Docker",
+    "description": "Self-hosted, read-only mail aggregator for personal use with custom filtering rules and a shared Model Context Protocol (MCP) endpoint for AI agents.",
+    "url": "https://yuudi.github.io/mailslot/",
+    "codeRepository": "https://github.com/yuudi/mailslot",
+    "license": "https://github.com/yuudi/mailslot/blob/master/LICENSE",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #f4f7f7;
+      --surface: #ffffff;
+      --surface-tint: #edf6f4;
+      --text: #1a3137;
+      --muted: #526b70;
+      --accent: #006e61;
+      --accent-hover: #00584d;
+      --mint: #90d8c7;
+      --line: #dce4e5;
+      --code-bg: #eef4f4;
+      --shadow: 0 2px 10px rgba(16, 56, 60, 0.05);
+      --radius: 14px;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+      color: var(--text);
+      background: var(--bg);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    a:hover {
+      text-decoration: underline;
+    }
+
+    .wrap {
+      max-width: 880px;
+      margin: 0 auto;
+      padding: 40px 20px 72px;
+    }
+
+    .hero {
+      text-align: center;
+      padding: 16px 0 32px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 12px;
+    }
+
+    .brand svg {
+      width: 44px;
+      height: 44px;
+      flex-shrink: 0;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(2rem, 4vw, 2.6rem);
+      font-weight: 750;
+      letter-spacing: -0.035em;
+      color: #10383c;
+    }
+
+    .tagline {
+      margin: 8px auto 0;
+      max-width: 620px;
+      font-size: 1.08rem;
+      color: var(--muted);
+    }
+
+    .cta-row {
+      margin-top: 26px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .btn-github {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 24px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #ffffff;
+      font-size: 1rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      box-shadow: 0 6px 18px rgba(0, 110, 97, 0.22);
+      transition: background 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .btn-github:hover {
+      background: var(--accent-hover);
+      text-decoration: none;
+      transform: translateY(-1px);
+      box-shadow: 0 8px 22px rgba(0, 110, 97, 0.28);
+    }
+
+    .btn-github:focus-visible {
+      outline: 3px solid var(--mint);
+      outline-offset: 2px;
+    }
+
+    .btn-github svg {
+      width: 20px;
+      height: 20px;
+      fill: currentColor;
+    }
+
+    .lang-link {
+      display: inline-block;
+      margin-top: 14px;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    .diagram-card {
+      margin: 8px 0 28px;
+      padding: 12px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+    }
+
+    .diagram-card svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 10px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 28px 32px;
+      margin-bottom: 20px;
+      box-shadow: var(--shadow);
+    }
+
+    h2 {
+      margin: 0 0 14px;
+      font-size: 1.32rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #10383c;
+    }
+
+    p {
+      margin: 0 0 14px;
+    }
+
+    p:last-child {
+      margin-bottom: 0;
+    }
+
+    ul {
+      margin: 12px 0 16px;
+      padding-left: 22px;
+    }
+
+    li {
+      margin-bottom: 8px;
+    }
+
+    li:last-child {
+      margin-bottom: 0;
+    }
+
+    .rule-list {
+      list-style: none;
+      padding-left: 0;
+      display: grid;
+      gap: 10px;
+      margin: 16px 0;
+    }
+
+    .rule-list li {
+      margin: 0;
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      padding: 10px 14px;
+      background: #f9fbfb;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
+
+    .badge {
+      display: inline-block;
+      min-width: 62px;
+      text-align: center;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: #ffffff;
+      flex-shrink: 0;
+    }
+
+    .badge-allow { background: #16a34a; }
+    .badge-partial { background: #e58e0b; }
+    .badge-deny { background: #dc4545; }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.88em;
+      background: var(--code-bg);
+      color: #10383c;
+      padding: 2px 6px;
+      border-radius: 5px;
+    }
+
+    .code-wrap {
+      position: relative;
+      margin: 14px 0 18px;
+    }
+
+    pre {
+      margin: 0;
+      padding: 16px 18px;
+      background: #132a2f;
+      color: #eaf4f3;
+      border-radius: 10px;
+      overflow-x: auto;
+      font: 0.88rem/1.65 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    pre code {
+      background: transparent;
+      color: inherit;
+      padding: 0;
+      font-size: inherit;
+    }
+
+    .copy-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      padding: 4px 10px;
+      border: 1px solid rgba(144, 216, 199, 0.3);
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #d7efe9;
+      font: 500 0.76rem/1.4 inherit;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+
+    .copy-btn:hover {
+      background: rgba(255, 255, 255, 0.18);
+    }
+
+    footer {
+      margin-top: 32px;
+      text-align: center;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+
+    footer a {
+      color: var(--muted);
+    }
+
+    footer a:hover {
+      color: var(--accent);
+    }
+
+    @media (max-width: 640px) {
+      .wrap {
+        padding: 24px 14px 52px;
+      }
+
+      .card {
+        padding: 22px 18px;
+      }
+
+      .rule-list li {
+        flex-direction: column;
+        gap: 6px;
+      }
+    }
+
+    /* Scoped styles for the inline architecture diagram */
+    #overview-diagram text {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+    }
+    #overview-diagram .col-label {
+      font-size: 13.5px;
+      font-weight: 600;
+      fill: #526b70;
+      letter-spacing: 1.2px;
+    }
+    #overview-diagram .card-title {
+      font-size: 16px;
+      font-weight: 600;
+      fill: #1a3137;
+    }
+    #overview-diagram .rule-heading {
+      font-size: 16px;
+      font-weight: 700;
+      fill: #1a3137;
+    }
+    #overview-diagram .badge-text {
+      font-size: 12px;
+      font-weight: 600;
+      fill: #ffffff;
+    }
+    #overview-diagram .rule-desc {
+      font-size: 14px;
+      font-weight: 500;
+      fill: #274046;
+    }
+    #overview-diagram .pill-text {
+      font-size: 13px;
+      font-weight: 600;
+      fill: #006e61;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <div class="brand">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="3" width="26" height="32" rx="3" fill="#006e61"/>
+          <rect x="6" y="9" width="20" height="7" rx="2" fill="#90d8c7"/>
+          <path d="M8 12h16v2H8z" fill="#10383c"/>
+          <path d="M9 13h14v9H9z" fill="#fff"/>
+          <path d="m9 13 7 5 7-5" fill="none" stroke="#006e61" stroke-width="1.6"/>
+          <circle cx="24" cy="26" r="2" fill="#ffcc73"/>
+        </svg>
+        <h1>Mailslot</h1>
+      </div>
+      <p class="tagline">Self-hosted, read-only mail aggregator with custom filtering rules and a shared MCP endpoint for AI agents.</p>
+      <div class="cta-row">
+        <a class="btn-github" href="https://github.com/yuudi/mailslot" target="_blank" rel="noopener noreferrer">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8"/>
+          </svg>
+          View on GitHub
+        </a>
+      </div>
+      <a class="lang-link" href="https://github.com/yuudi/mailslot/blob/master/README_zh.md" target="_blank" rel="noopener noreferrer">简体中文 README</a>
+    </header>
+
+    <main>
+      <figure class="diagram-card">
+        <svg id="overview-diagram" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 675" role="img" aria-label="Mailslot architecture overview">
+          <defs>
+            <filter id="card-shadow" x="-8%" y="-8%" width="116%" height="124%">
+              <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#10383c" flood-opacity="0.07"/>
+            </filter>
+          </defs>
+
+          <rect width="1200" height="675" rx="16" fill="#ffffff"/>
+          <rect x="36" y="40" width="1128" height="500" rx="18" fill="#f4f8f8" stroke="#dce6e7" stroke-width="1.5"/>
+
+          <text x="160" y="168" text-anchor="middle" class="col-label">MAILBOXES</text>
+
+          <g filter="url(#card-shadow)">
+            <rect x="72" y="194" width="176" height="62" rx="12" fill="#ffffff" stroke="#dce4e5" stroke-width="1.2"/>
+          </g>
+          <g transform="translate(94, 211)">
+            <rect x="0" y="2" width="32" height="24" rx="4" fill="#f1f5f6" stroke="#cbd5d8" stroke-width="1.2"/>
+            <path d="M2 5.5 L2 24 C2 25.1 2.9 26 4 26 L7 26 L7 13 L16 19.5 L25 13 L25 26 L28 26 C29.1 26 30 25.1 30 24 L30 5.5 C30 3.7 28 2.6 26.5 3.7 L16 11.4 L5.5 3.7 C4 2.6 2 3.7 2 5.5 Z" fill="#d93830"/>
+          </g>
+          <text x="142" y="231" class="card-title">Gmail</text>
+
+          <g filter="url(#card-shadow)">
+            <rect x="72" y="276" width="176" height="62" rx="12" fill="#ffffff" stroke="#dce4e5" stroke-width="1.2"/>
+          </g>
+          <g transform="translate(94, 293)">
+            <rect x="7" y="1" width="24" height="26" rx="3.5" fill="#e6f2fb" stroke="#6aaee2" stroke-width="1.2"/>
+            <path d="M7 11 L19 19 L31 11" fill="none" stroke="#1874c5" stroke-width="1.5" stroke-linejoin="round"/>
+            <rect x="0" y="6" width="17" height="17" rx="3" fill="#0078d4"/>
+            <circle cx="8.5" cy="14.5" r="4.2" fill="none" stroke="#ffffff" stroke-width="2"/>
+          </g>
+          <text x="142" y="313" class="card-title">Outlook</text>
+
+          <g filter="url(#card-shadow)">
+            <rect x="72" y="358" width="176" height="62" rx="12" fill="#ffffff" stroke="#dce4e5" stroke-width="1.2"/>
+          </g>
+          <g transform="translate(94, 375)">
+            <rect x="3" y="2" width="26" height="11" rx="2.5" fill="#eef4f5" stroke="#526b70" stroke-width="1.5"/>
+            <circle cx="9" cy="7.5" r="1.6" fill="#006e61"/>
+            <line x1="14" y1="7.5" x2="24" y2="7.5" stroke="#526b70" stroke-width="1.5" stroke-linecap="round"/>
+            <rect x="3" y="16" width="26" height="11" rx="2.5" fill="#eef4f5" stroke="#526b70" stroke-width="1.5"/>
+            <circle cx="9" cy="21.5" r="1.6" fill="#006e61"/>
+            <line x1="14" y1="21.5" x2="24" y2="21.5" stroke="#526b70" stroke-width="1.5" stroke-linecap="round"/>
+          </g>
+          <text x="142" y="395" class="card-title">IMAP</text>
+
+          <g fill="none" stroke="#006e61" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M248 225 C276 225, 276 307, 298 307"/>
+            <path d="M248 307 L434 307"/>
+            <path d="M248 389 C276 389, 276 307, 298 307"/>
+            <path d="M427 301 L435 307 L427 313"/>
+          </g>
+          <rect x="297" y="292" width="124" height="30" rx="15" fill="#ffffff" stroke="#90d8c7" stroke-width="1.5"/>
+          <text x="359" y="311.5" text-anchor="middle" class="pill-text">Read-only sync</text>
+
+          <rect x="440" y="76" width="324" height="432" rx="18" fill="#edf6f4" stroke="#006e61" stroke-width="2.2"/>
+
+          <g transform="translate(470, 105) scale(1.5)">
+            <rect x="3" y="0" width="26" height="32" rx="3.5" fill="#006e61"/>
+            <rect x="6" y="8" width="20" height="7" rx="2" fill="#90d8c7"/>
+            <path d="M8 11h16v2H8z" fill="#10383c"/>
+            <path d="M9 12h14v9.5H9z" fill="#ffffff"/>
+            <path d="M9 12 L16 17.5 L23 12" fill="none" stroke="#006e61" stroke-width="1.6" stroke-linejoin="round"/>
+            <circle cx="24" cy="26" r="2" fill="#ffcc73"/>
+          </g>
+          <text x="530" y="122" font-size="24" font-weight="700" fill="#10383c" letter-spacing="-0.4">Mailslot</text>
+          <rect x="530" y="132" width="172" height="25" rx="12.5" fill="#d5eee8"/>
+          <text x="616" y="149" text-anchor="middle" font-size="12.5" font-weight="600" fill="#006e61">Custom Filtering Rules</text>
+
+          <g filter="url(#card-shadow)">
+            <rect x="464" y="178" width="276" height="156" rx="13" fill="#ffffff" stroke="#dce6e7" stroke-width="1.2"/>
+          </g>
+          <text x="484" y="208" class="rule-heading">Personal Rule Set</text>
+
+          <rect x="484" y="224" width="60" height="24" rx="12" fill="#16a34a"/>
+          <text x="514" y="240" text-anchor="middle" class="badge-text">Allow</text>
+          <text x="556" y="241" class="rule-desc">Personal mail</text>
+
+          <rect x="484" y="258" width="60" height="24" rx="12" fill="#e58e0b"/>
+          <text x="514" y="274" text-anchor="middle" class="badge-text">Partial</text>
+          <text x="556" y="275" class="rule-desc">Hide OTP body</text>
+
+          <rect x="484" y="292" width="60" height="24" rx="12" fill="#dc4545"/>
+          <text x="514" y="308" text-anchor="middle" class="badge-text">Deny</text>
+          <text x="556" y="309" class="rule-desc">Banking</text>
+
+          <g filter="url(#card-shadow)">
+            <rect x="464" y="352" width="276" height="128" rx="13" fill="#ffffff" stroke="#dce6e7" stroke-width="1.2"/>
+          </g>
+          <text x="484" y="382" class="rule-heading">Work Rule Set</text>
+
+          <rect x="484" y="398" width="60" height="24" rx="12" fill="#16a34a"/>
+          <text x="514" y="414" text-anchor="middle" class="badge-text">Allow</text>
+          <text x="556" y="415" class="rule-desc">Work domain</text>
+
+          <rect x="484" y="432" width="60" height="24" rx="12" fill="#dc4545"/>
+          <text x="514" y="448" text-anchor="middle" class="badge-text">Deny</text>
+          <text x="556" y="449" class="rule-desc">Personal &amp; secrets</text>
+
+          <g fill="none" stroke="#006e61" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M740 256 L856 256"/>
+            <path d="M856 256 C878 256, 876 220, 898 220"/>
+            <path d="M856 256 C878 256, 876 296, 898 296"/>
+            <path d="M891 214 L899 220 L891 226"/>
+            <path d="M891 290 L899 296 L891 302"/>
+          </g>
+          <rect x="786" y="241" width="56" height="30" rx="15" fill="#ffffff" stroke="#90d8c7" stroke-width="1.5"/>
+          <text x="814" y="260.5" text-anchor="middle" class="pill-text">MCP</text>
+
+          <g fill="none" stroke="#006e61" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M740 416 L898 416"/>
+            <path d="M891 410 L899 416 L891 422"/>
+          </g>
+          <rect x="786" y="401" width="56" height="30" rx="15" fill="#ffffff" stroke="#90d8c7" stroke-width="1.5"/>
+          <text x="814" y="420.5" text-anchor="middle" class="pill-text">MCP</text>
+
+          <text x="1016" y="168" text-anchor="middle" class="col-label">AI AGENTS</text>
+
+          <g filter="url(#card-shadow)">
+            <rect x="904" y="190" width="224" height="60" rx="12" fill="#ffffff" stroke="#dce4e5" stroke-width="1.2"/>
+          </g>
+          <g transform="translate(923, 206)" fill="none" stroke="#006e61" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="13" y1="3" x2="13" y2="7"/>
+            <circle cx="13" cy="2" r="1.3" fill="#006e61" stroke="none"/>
+            <rect x="3" y="7" width="20" height="16" rx="4" fill="#edf6f4"/>
+            <circle cx="9.5" cy="14" r="1.5" fill="#006e61" stroke="none"/>
+            <circle cx="16.5" cy="14" r="1.5" fill="#006e61" stroke="none"/>
+            <path d="M9.5 18.5 Q13 20.5 16.5 18.5"/>
+            <path d="M26 3 L27 6 L30 7 L27 8 L26 11 L25 8 L22 7 L25 6 Z" fill="#006e61" stroke="none"/>
+          </g>
+          <text x="964" y="225.5" class="card-title">Personal Agent 1</text>
+
+          <g filter="url(#card-shadow)">
+            <rect x="904" y="266" width="224" height="60" rx="12" fill="#ffffff" stroke="#dce4e5" stroke-width="1.2"/>
+          </g>
+          <g transform="translate(923, 282)" fill="none" stroke="#006e61" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="13" y1="3" x2="13" y2="7"/>
+            <circle cx="13" cy="2" r="1.3" fill="#006e61" stroke="none"/>
+            <rect x="3" y="7" width="20" height="16" rx="4" fill="#edf6f4"/>
+            <circle cx="9.5" cy="14" r="1.5" fill="#006e61" stroke="none"/>
+            <circle cx="16.5" cy="14" r="1.5" fill="#006e61" stroke="none"/>
+            <path d="M9.5 18.5 Q13 20.5 16.5 18.5"/>
+            <path d="M26 3 L27 6 L30 7 L27 8 L26 11 L25 8 L22 7 L25 6 Z" fill="#006e61" stroke="none"/>
+          </g>
+          <text x="964" y="301.5" class="card-title">Personal Agent 2</text>
+
+          <g filter="url(#card-shadow)">
+            <rect x="904" y="386" width="224" height="60" rx="12" fill="#ffffff" stroke="#dce4e5" stroke-width="1.2"/>
+          </g>
+          <g transform="translate(923, 402)" fill="none" stroke="#006e61" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="13" y1="3" x2="13" y2="7"/>
+            <circle cx="13" cy="2" r="1.3" fill="#006e61" stroke="none"/>
+            <rect x="3" y="7" width="20" height="16" rx="4" fill="#edf6f4"/>
+            <circle cx="9.5" cy="14" r="1.5" fill="#006e61" stroke="none"/>
+            <circle cx="16.5" cy="14" r="1.5" fill="#006e61" stroke="none"/>
+            <path d="M9.5 18.5 Q13 20.5 16.5 18.5"/>
+            <path d="M26 3 L27 6 L30 7 L27 8 L26 11 L25 8 L22 7 L25 6 Z" fill="#006e61" stroke="none"/>
+          </g>
+          <text x="964" y="421.5" class="card-title">Work Agent</text>
+
+          <g fill="none" stroke="#647c82" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="1016" y1="578" x2="1016" y2="454" stroke-dasharray="6 5"/>
+            <path d="M1010 461 L1016 452 L1022 461"/>
+          </g>
+
+          <rect x="904" y="578" width="224" height="58" rx="12" fill="#f1f5f6" stroke="#cbd6d8" stroke-width="1.5"/>
+          <g transform="translate(925, 595)" fill="none" stroke="#476066" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="6" cy="4.5" r="2.6"/>
+            <circle cx="6" cy="19.5" r="2.6"/>
+            <circle cx="18" cy="7.5" r="2.6"/>
+            <line x1="6" y1="7.2" x2="6" y2="16.8"/>
+            <path d="M18 10.2 C18 15, 6 13, 6 16.8"/>
+          </g>
+          <text x="960" y="612.5" font-size="15" font-weight="600" fill="#274046">Shared Code Repo</text>
+        </svg>
+      </figure>
+
+      <section class="card" id="what-mailslot-is">
+        <h2>What Mailslot is</h2>
+        <p>Mailslot is a self-hosted, read-only mail aggregator for personal use. Connect Gmail, Outlook, Microsoft 365, or other IMAP mailboxes in one admin dashboard, and let AI agents search mail and retrieve messages and attachments through a shared Model Context Protocol (MCP) endpoint.</p>
+        <p><strong>Custom filtering rules</strong> are at the core of Mailslot. Instead of exposing your entire inbox to an agent, you define ordered rule sets—globally or per mailbox—matching on sender, recipient, subject, body, folder/label, or attachments using keywords, domains, or regex:</p>
+        <ul class="rule-list">
+          <li>
+            <span class="badge badge-allow">Allow</span>
+            <span>Expose the full message, body, and attachments.</span>
+          </li>
+          <li>
+            <span class="badge badge-partial">Partial</span>
+            <span>Expose only selected metadata fields (such as timestamp, sender, or subject) while silently omitting the body and sensitive content like verification codes or password resets.</span>
+          </li>
+          <li>
+            <span class="badge badge-deny">Deny</span>
+            <span>Hide matching messages completely from lists, search, counts, and sync.</span>
+          </li>
+        </ul>
+        <p>Each MCP token or OAuth grant is bound to a rule set. The built-in <code>Default</code> rule set hides all mail until you configure its rules.</p>
+      </section>
+
+      <section class="card" id="scope-limits">
+        <h2>Scope limits</h2>
+        <ul>
+          <li>Use your existing mail client to send, reply to, move, or delete messages. Mailslot reads mail from your existing providers.</li>
+          <li>Each installation has one administrator. Rule sets control what MCP clients can read.</li>
+          <li>Keep separate backups of your mail. Mailslot syncs mail within the configured scope, and local copies can be removed when messages are deleted upstream or fall outside that scope.</li>
+        </ul>
+      </section>
+
+      <section class="card" id="docker-compose">
+        <h2>Docker Compose quick start</h2>
+        <p>Download <code>compose.yaml</code> and <code>.env.example</code>, then generate a master key:</p>
+        <div class="code-wrap">
+          <button class="copy-btn" type="button" aria-label="Copy commands">Copy</button>
+          <pre><code>mkdir mailslot &amp;&amp; cd mailslot
+curl -sLO https://raw.githubusercontent.com/yuudi/mailslot/master/compose.yaml
+curl -sLo .env https://raw.githubusercontent.com/yuudi/mailslot/master/.env.example
+docker compose run --rm mailslot generate-key</code></pre>
+        </div>
+        <p>Paste the generated key into <code>MASTER_KEY</code> and set <code>ADMIN_PASSWORD</code> in <code>.env</code>, then start the service:</p>
+        <div class="code-wrap">
+          <button class="copy-btn" type="button" aria-label="Copy command">Copy</button>
+          <pre><code>docker compose up -d</code></pre>
+        </div>
+        <p>Open <code>http://localhost:8080</code> and sign in as <code>admin</code>. For remote access, mailbox authorization, and backups, see the <a href="https://github.com/yuudi/mailslot/blob/master/docs/deployment.md" target="_blank" rel="noopener noreferrer">deployment guide</a>.</p>
+      </section>
+
+      <section class="card" id="build-from-source">
+        <h2>Build and run from source</h2>
+        <p>Requires Go 1.26+, Node.js 24, npm, and Make. From the repository root:</p>
+        <div class="code-wrap">
+          <button class="copy-btn" type="button" aria-label="Copy commands">Copy</button>
+          <pre><code>make build
+cp .env.example .env
+./build/mailslot generate-key</code></pre>
+        </div>
+        <p>Paste the generated key into <code>MASTER_KEY</code>, set <code>ADMIN_PASSWORD</code>, and set <code>LISTEN_ADDR=127.0.0.1:8080</code> in <code>.env</code> for local use. Run <code>./build/mailslot</code> and sign in as <code>admin</code> at <code>http://localhost:8080</code>.</p>
+        <p>See the <a href="https://github.com/yuudi/mailslot/blob/master/docs/development.md" target="_blank" rel="noopener noreferrer">development guide</a> for frontend and backend development, tests, and release builds. See the <a href="https://github.com/yuudi/mailslot/blob/master/docs/mcp.md" target="_blank" rel="noopener noreferrer">MCP guide</a> to connect an agent.</p>
+      </section>
+    </main>
+
+    <footer>
+      <a href="https://github.com/yuudi/mailslot" target="_blank" rel="noopener noreferrer">GitHub</a>
+      &middot;
+      <a href="https://github.com/yuudi/mailslot/blob/master/docs/deployment.md" target="_blank" rel="noopener noreferrer">Deployment</a>
+      &middot;
+      <a href="https://github.com/yuudi/mailslot/blob/master/docs/mcp.md" target="_blank" rel="noopener noreferrer">MCP Guide</a>
+      &middot;
+      <a href="https://github.com/yuudi/mailslot/blob/master/LICENSE" target="_blank" rel="noopener noreferrer">License</a>
+    </footer>
+  </div>
+
+  <script>
+    document.querySelectorAll('.copy-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var code = btn.parentElement.querySelector('code');
+        if (!code || !navigator.clipboard) return;
+        navigator.clipboard.writeText(code.textContent).then(function () {
+          var prev = btn.textContent;
+          btn.textContent = 'Copied';
+          setTimeout(function () { btn.textContent = prev; }, 1600);
+        });
+      });
+    });
+  </script>
+</body>
+</html>

@@ -2,11 +2,19 @@
 
 [简体中文](README_zh.md)
 
+![Mailslot overview](docs/medias/overview.svg)
+
 ## What Mailslot is
 
-Mailslot is a self-hosted, read-only mail aggregator for personal use. Connect Gmail, Outlook, Microsoft 365, or other IMAP mailboxes in one admin dashboard. AI agents can search mail and retrieve messages and attachments through a shared Model Context Protocol (MCP) endpoint. Rule sets determine which mailboxes, messages, and fields each agent can see.
+Mailslot is a self-hosted, read-only mail aggregator for personal use. Connect Gmail, Outlook, Microsoft 365, or other IMAP mailboxes in one admin dashboard, and let AI agents search mail and retrieve messages and attachments through a shared Model Context Protocol (MCP) endpoint.
 
-**Development preview.** Start with a test mailbox. The built-in `Default` rule set hides all mail until you configure its rules.
+**Custom filtering rules** are at the core of Mailslot. Instead of exposing your entire inbox to an agent, you define ordered rule sets—globally or per mailbox—matching on sender, recipient, subject, body, folder/label, or attachments using keywords, domains, or regex:
+
+- **Allow**: expose the full message, body, and attachments.
+- **Partial**: expose only selected metadata fields (such as timestamp, sender, or subject) while silently omitting the body and sensitive content like verification codes or password resets.
+- **Deny**: hide matching messages completely from lists, search, counts, and sync.
+
+Each MCP token or OAuth grant is bound to a rule set. The built-in `Default` rule set hides all mail until you configure its rules.
 
 ## Scope limits
 
@@ -16,19 +24,16 @@ Mailslot is a self-hosted, read-only mail aggregator for personal use. Connect G
 
 ## Docker Compose quick start
 
-For a fresh installation, use Docker with the Compose plugin and `curl`. Download the configuration into a new directory, pull the prebuilt `ghcr.io/yuudi/mailslot:latest` image, and generate a master key.
+Download `compose.yaml` and `.env.example`, then generate a master key:
 
 ```sh
-mkdir -p mailslot
-cd mailslot
-umask 077
-curl -fsSL https://raw.githubusercontent.com/yuudi/mailslot/master/compose.yaml -o compose.yaml &&
-  (test -e .env || curl -fsSL https://raw.githubusercontent.com/yuudi/mailslot/master/.env.example -o .env) &&
-  docker compose pull &&
-  docker compose run --rm --no-deps mailslot generate-key
+mkdir mailslot && cd mailslot
+curl -sLO https://raw.githubusercontent.com/yuudi/mailslot/master/compose.yaml
+curl -sLo .env https://raw.githubusercontent.com/yuudi/mailslot/master/.env.example
+docker compose run --rm mailslot generate-key
 ```
 
-Paste the generated key into `MASTER_KEY` and set a separate `ADMIN_PASSWORD` in `.env`. Then start the service from the same directory.
+Paste the generated key into `MASTER_KEY` and set `ADMIN_PASSWORD` in `.env`, then start the service:
 
 ```sh
 docker compose up -d
@@ -38,12 +43,11 @@ Open <http://localhost:8080> and sign in as `admin`. For remote access, mailbox 
 
 ## Build and run from source
 
-Install Go 1.26 or later, Node.js 24, npm, and Make. Run these commands from the repository root. Start with an empty data directory. When reopening a database created by this build, keep its original `MASTER_KEY` and skip key generation.
+Requires Go 1.26+, Node.js 24, npm, and Make. From the repository root:
 
 ```sh
 make build
-umask 077
-test -e .env || cp .env.example .env
+cp .env.example .env
 ./build/mailslot generate-key
 ```
 

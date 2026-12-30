@@ -2,11 +2,19 @@
 
 [English](README.md)
 
+![Mailslot 架构示意图](docs/medias/overview_zh.svg)
+
 ## Mailslot 是什么
 
-Mailslot 是面向个人使用的自托管只读邮件聚合服务。你可以在同一个管理后台接入 Gmail、Outlook、Microsoft 365 或其他 IMAP 邮箱。AI Agent 通过统一的 Model Context Protocol（MCP）入口搜索邮件、读取正文和获取附件。每个 Agent 能看到哪些邮箱、邮件和字段，由规则集决定。
+Mailslot 是面向个人使用的自托管只读邮件聚合服务。你可以在同一个管理后台接入 Gmail、Outlook、Microsoft 365 或其他 IMAP 邮箱，让 AI Agent 通过统一的 Model Context Protocol（MCP）入口搜索邮件、读取正文和获取附件。
 
-**当前为开发预览版。** 建议先用测试邮箱试用。内置的 `Default` 规则集在配置规则前会隐藏所有邮件。
+**自定义过滤规则**是 Mailslot 的核心。你无需向 Agent 暴露整个邮箱，可以为全局或单个邮箱配置有序规则集，按发件人、收件人、主题、正文、文件夹/标签或附件元数据，结合关键词、域名或正则表达式精确控制可见范围：
+
+- **完全允许**：开放邮件全文及附件读取。
+- **部分可见**：仅返回选定的元数据字段（如收取时间、发件人、主题等），静默省略正文以及验证码、重置密码等敏感内容。
+- **完全隐藏**：从列表、搜索、计数和增量同步中彻底隐藏。
+
+每个 MCP Token 或 OAuth 授权都绑定到指定规则集。内置的 `Default` 规则集在配置规则前会隐藏所有邮件。
 
 ## 使用边界
 
@@ -16,19 +24,16 @@ Mailslot 是面向个人使用的自托管只读邮件聚合服务。你可以�
 
 ## Docker Compose 快速上手
 
-首次部署需要 Docker、Compose 插件和 `curl`。以下命令会将配置文件下载到新目录，拉取预构建镜像 `ghcr.io/yuudi/mailslot:latest`，并生成主密钥。
+下载 `compose.yaml` 和 `.env.example`，并生成主密钥：
 
 ```sh
-mkdir -p mailslot
-cd mailslot
-umask 077
-curl -fsSL https://raw.githubusercontent.com/yuudi/mailslot/master/compose.yaml -o compose.yaml &&
-  (test -e .env || curl -fsSL https://raw.githubusercontent.com/yuudi/mailslot/master/.env.example -o .env) &&
-  docker compose pull &&
-  docker compose run --rm --no-deps mailslot generate-key
+mkdir mailslot && cd mailslot
+curl -sLO https://raw.githubusercontent.com/yuudi/mailslot/master/compose.yaml
+curl -sLo .env https://raw.githubusercontent.com/yuudi/mailslot/master/.env.example
+docker compose run --rm mailslot generate-key
 ```
 
-将生成的密钥填入 `.env` 的 `MASTER_KEY`，再单独设置 `ADMIN_PASSWORD`，然后在同一目录启动服务。
+将生成的密钥填入 `.env` 的 `MASTER_KEY`，再设置 `ADMIN_PASSWORD`，然后启动服务：
 
 ```sh
 docker compose up -d
@@ -38,12 +43,11 @@ docker compose up -d
 
 ## 从源码编译和启动
 
-需要 Go 1.26 或更新版本、Node.js 24、npm 和 Make。在仓库根目录执行以下命令。首次使用请准备空数据目录。重新打开本版创建的数据库时，沿用原来的 `MASTER_KEY`，跳过密钥生成。
+需要 Go 1.26+、Node.js 24、npm 和 Make。在仓库根目录执行：
 
 ```sh
 make build
-umask 077
-test -e .env || cp .env.example .env
+cp .env.example .env
 ./build/mailslot generate-key
 ```
 
